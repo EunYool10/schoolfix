@@ -7,6 +7,8 @@ interface ReportTimelineProps {
   createdAt: string;
   reviewedAt?: string | null;
   assignedAt?: string | null;
+  /** 배정된 담당자 이름. 있으면 "담당자 배정" 단계 아래에 보여 준다. */
+  assignee?: string | null;
   scheduledAt?: string | null;
   inProgressAt?: string | null;
   completedAt?: string | null;
@@ -17,6 +19,7 @@ export function ReportTimeline({
   createdAt,
   reviewedAt,
   assignedAt,
+  assignee,
   scheduledAt,
   inProgressAt,
   completedAt,
@@ -95,7 +98,7 @@ export function ReportTimeline({
 
   return (
     <div className="w-full py-2">
-      <div className="relative flex items-center justify-between">
+      <div className="relative flex items-start justify-between">
         {/* Continuous progress bar background */}
         <div className="absolute left-0 top-[7px] -translate-y-1/2 h-[3px] w-full rounded-full bg-slate-200 z-0" />
         {/* Active progress bar */}
@@ -108,6 +111,7 @@ export function ReportTimeline({
           const isPassed = idx <= currentLevel;
           const isCurrent = idx === currentLevel;
           const formatted = formatTime(step.timestamp);
+          const assigneeName = step.key === "assigned" && isPassed ? assignee?.trim() : "";
 
           return (
             <div
@@ -132,11 +136,16 @@ export function ReportTimeline({
                 >
                   {step.label}
                 </p>
+                {assigneeName && (
+                  <p className="truncate text-[11px] font-semibold text-blue-700" title={assigneeName}>
+                    {assigneeName}
+                  </p>
+                )}
                 {formatted ? (
                   <p className="text-[10px] font-mono text-slate-500 font-medium">
                     {formatted}
                   </p>
-                ) : (
+                ) : !assigneeName && (
                   <p className="text-[10px] text-slate-400 hidden sm:block">
                     {isPassed ? "진행됨" : "대기"}
                   </p>
