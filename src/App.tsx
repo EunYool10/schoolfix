@@ -25,6 +25,7 @@ const ReportListView = lazyScreen(loadReportListView);
 const ReportDetailModal = lazyScreen(loadReportDetailModal);
 const StaffPortal = lazyScreen(() => import("./components/StaffPortal").then((m) => m.StaffPortal));
 const ServicePolicyDialog = lazyScreen(() => import("./components/ServicePolicyDialog").then((m) => m.ServicePolicyDialog));
+const CreditsDialog = lazyScreen(() => import("./components/CreditsDialog").then((m) => m.CreditsDialog));
 
 function ScreenLoading() {
   return <div className="py-20 text-center text-sm text-slate-500"><Loader2 className="inline h-5 w-5 animate-spin" /> 불러오는 중</div>;
@@ -53,6 +54,8 @@ export default function App() {
   const [schools, setSchools] = useState<School[]>([]);
   const [selectedSchool, setSelectedSchool] = useState<School | null>(null);
   const [policySection, setPolicySection] = useState<PolicySection | null>(null);
+  const [creditsOpen, setCreditsOpen] = useState(false);
+  const closeCredits = useCallback(() => setCreditsOpen(false), []);
   const [schoolLocations, setSchoolLocations] = useState<SchoolLocation[]>([]);
   const [schoolLocationTypes, setSchoolLocationTypes] = useState<SchoolLocationType[]>([]);
   const [schoolLocationsLoading, setSchoolLocationsLoading] = useState(false);
@@ -508,10 +511,11 @@ export default function App() {
             <p className="font-display text-base text-slate-800">SchoolFix</p>
             <p className="mt-1 max-w-md break-keep leading-relaxed">학교 불편사항 신고와 시설 안전 관리. 이름·학번·연락처 없이 익명으로 신고할 수 있어요.</p>
           </div>
-          <div className="flex flex-wrap gap-x-5 gap-y-2"><button type="button" onClick={() => setPolicySection("guide")} className="hover:text-slate-900">이용 방법</button><button type="button" onClick={() => setPolicySection("terms")} className="hover:text-slate-900">이용약관</button><button type="button" onClick={() => setPolicySection("privacy")} className="font-semibold text-slate-700 hover:text-slate-900">개인정보 안내</button></div>
+          <div className="flex flex-wrap gap-x-5 gap-y-2"><button type="button" onClick={() => setPolicySection("guide")} className="hover:text-slate-900">이용 방법</button><button type="button" onClick={() => setPolicySection("terms")} className="hover:text-slate-900">이용약관</button><button type="button" onClick={() => setPolicySection("privacy")} className="font-semibold text-slate-700 hover:text-slate-900">개인정보 안내</button><button type="button" onClick={() => setCreditsOpen(true)} className="hover:text-slate-900">제작한 사람들</button></div>
         </div>
       </footer>
       {policySection && <Suspense fallback={null}><ServicePolicyDialog section={policySection} onClose={() => setPolicySection(null)} /></Suspense>}
+      {creditsOpen && <Suspense fallback={null}><CreditsDialog onClose={closeCredits} /></Suspense>}
     </div>
   );
 }
