@@ -25,7 +25,6 @@ const ReportListView = lazyScreen(loadReportListView);
 const ReportDetailModal = lazyScreen(loadReportDetailModal);
 const StaffPortal = lazyScreen(() => import("./components/StaffPortal").then((m) => m.StaffPortal));
 const ServicePolicyDialog = lazyScreen(() => import("./components/ServicePolicyDialog").then((m) => m.ServicePolicyDialog));
-const OtherAppsDialog = lazyScreen(() => import("./components/OtherAppsDialog").then((m) => m.OtherAppsDialog));
 
 function ScreenLoading() {
   return <div className="py-20 text-center text-sm text-slate-500"><Loader2 className="inline h-5 w-5 animate-spin" /> 불러오는 중</div>;
@@ -54,8 +53,6 @@ export default function App() {
   const [schools, setSchools] = useState<School[]>([]);
   const [selectedSchool, setSelectedSchool] = useState<School | null>(null);
   const [policySection, setPolicySection] = useState<PolicySection | null>(null);
-  const [appsOpen, setAppsOpen] = useState(false);
-  const closeApps = useCallback(() => setAppsOpen(false), []);
   const [schoolLocations, setSchoolLocations] = useState<SchoolLocation[]>([]);
   const [schoolLocationTypes, setSchoolLocationTypes] = useState<SchoolLocationType[]>([]);
   const [schoolLocationsLoading, setSchoolLocationsLoading] = useState(false);
@@ -511,11 +508,10 @@ export default function App() {
             <p className="font-display text-base text-slate-800">SchoolFix</p>
             <p className="mt-1 max-w-md break-keep leading-relaxed">학교 불편사항 신고와 시설 안전 관리. 이름·학번·연락처 없이 익명으로 신고할 수 있어요.</p>
           </div>
-          <div className="flex flex-wrap gap-x-5 gap-y-2"><button type="button" onClick={() => setPolicySection("guide")} className="hover:text-slate-900">이용 방법</button><button type="button" onClick={() => setPolicySection("terms")} className="hover:text-slate-900">이용약관</button><button type="button" onClick={() => setPolicySection("privacy")} className="font-semibold text-slate-700 hover:text-slate-900">개인정보 안내</button><button type="button" onClick={() => setAppsOpen(true)} className="hover:text-slate-900">은율이의 다른 앱</button></div>
+          <div className="flex flex-wrap gap-x-5 gap-y-2"><button type="button" onClick={() => setPolicySection("guide")} className="hover:text-slate-900">이용 방법</button><button type="button" onClick={() => setPolicySection("terms")} className="hover:text-slate-900">이용약관</button><button type="button" onClick={() => setPolicySection("privacy")} className="font-semibold text-slate-700 hover:text-slate-900">개인정보 안내</button></div>
         </div>
       </footer>
       {policySection && <Suspense fallback={null}><ServicePolicyDialog section={policySection} onClose={() => setPolicySection(null)} /></Suspense>}
-      {appsOpen && <Suspense fallback={null}><OtherAppsDialog onClose={closeApps} /></Suspense>}
     </div>
   );
 }
