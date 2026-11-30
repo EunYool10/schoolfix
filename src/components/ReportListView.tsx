@@ -478,6 +478,7 @@ export function ReportListView({
                       <span>{new Date(r.createdAt).toLocaleDateString("ko-KR")}</span>
                       <RiskChip level={r.riskLevel ?? null} score={r.riskScore} />
                       {r.isMine && <span className="font-semibold text-blue-700">내 신고</span>}
+                      {r.mergedInto && <span className="font-semibold text-slate-600">다른 신고와 합쳐짐</span>}
                       {(r.meTooCount ?? 0) > 0 && <span className="font-semibold text-rose-600">나도 겪었어요 {r.meTooCount}</span>}
                       {r.isMine && r.reporterReply && <span className="font-semibold text-indigo-700">학교 답변 있음</span>}
                       {r.isMine && feedbackPending(r) && <span className="font-semibold text-emerald-700">해결됐는지 알려주세요</span>}
