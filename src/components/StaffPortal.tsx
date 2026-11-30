@@ -1,12 +1,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { FormEvent } from "react";
-import { ArchiveRestore, BarChart3, Ban, BellRing, Check, Clock, DatabaseBackup, Download, HandHeart, History, Inbox, KeyRound, Loader2, LogOut, MessageSquarePlus, Printer, RefreshCw, Save, School as SchoolIcon, ScrollText, Search, ShieldAlert, ShieldCheck, Trash2, UserCog, Volume2 } from "lucide-react";
-import { RISK_LEVEL_MAP, STATUS_MAP, type ReportHistoryEntry, type SchoolReport, type StaffReport, type StaffSessionInfo } from "../types";
+import { ArchiveRestore, BarChart3, Ban, BellRing, DatabaseBackup, Download, Inbox, KeyRound, Loader2, LogOut, RefreshCw, School as SchoolIcon, ScrollText, Search, ShieldCheck, UserCog } from "lucide-react";
+import { RISK_LEVEL_MAP, STATUS_MAP, type SchoolReport, type StaffReport, type StaffSessionInfo } from "../types";
 import { computeSla, slaLabel } from "../utils/sla";
-import { formatNoise } from "../utils/noise";
 import { StaffStatsPanel } from "./StaffStatsPanel";
 import { NotificationSettingsPanel } from "./NotificationSettingsPanel";
-import { PhotoGallery } from "./PhotoGallery";
+import { StaffReportDrawer, StaffReportListHeader, StaffReportRow, type Freshness } from "./StaffReportPanel";
 import { MyPasswordForm, StaffAccountsPanel } from "./StaffAccountsPanel";
 import { StaffBackupPanel } from "./StaffBackupPanel";
 import { StaffDeletedReportsPanel } from "./StaffDeletedReportsPanel";
@@ -18,9 +17,6 @@ import { openPrintWindow } from "../utils/printWindow";
 function SectionTitle({ title }: { title: string }) {
   return <h1 className="text-[26px] leading-snug text-slate-900">{title}</h1>;
 }
-
-/** 신고 카드 왼쪽 막대 — 위험도가 높을수록 진한 색 */
-const RISK_BAR: Record<string, string> = { 긴급: "bg-rose-500", 높음: "bg-orange-400", 중간: "bg-amber-300", 낮음: "bg-slate-300" };
 
 /** 운영진 화면이 신고 목록을 다시 받아오는 간격 */
 const AUTO_REFRESH_MS = 30 * 1000;
@@ -66,36 +62,15 @@ interface BlockedDevice {
 
 type Section = "reports" | "stats" | "applications" | "blocked" | "notifications" | "accounts" | "deleted" | "audit" | "backup";
 
-/** 자동 갱신으로 알게 된 새 소식 — 새 신고, 또는 학생이 덧붙인 설명 */
-type Freshness = "new" | "followup";
-
-const ACTOR_LABEL: Record<ReportHistoryEntry["actor"], string> = { staff: "운영진", teacher: "교사", reporter: "신고자", system: "시스템" };
-
-function actorLabel(entry: ReportHistoryEntry) {
-  const role = ACTOR_LABEL[entry.actor] ?? entry.actor;
-  return entry.actorName ? `${role} · ${entry.actorName}` : role;
-}
-
-function statusLabel(value?: string | null) {
-  if (!value) return "-";
-  return STATUS_MAP[value as keyof typeof STATUS_MAP]?.label ?? value;
-}
-
-function describeHistory(entry: ReportHistoryEntry): string {
-  switch (entry.action) {
-    case "status": return `상태 ${statusLabel(entry.from)} → ${statusLabel(entry.to)}`;
-    case "assignee": return `담당자 ${entry.from || "미지정"} → ${entry.to || "미지정"}`;
-    case "reply": return `학생 답변 ${entry.to ?? "변경"}`;
-    case "moderation": return entry.to === "approved" ? "안전성 검토 승인·공개" : "안전성 검토에서 삭제";
-    case "feedback": return `만족도 응답: ${entry.to}`;
-    case "spam": return "장난 신고로 처리";
-    case "delete": return `삭제 — 사유: ${entry.to ?? "-"}`;
-    case "restore": return "삭제한 신고 되살림";
-    case "followup": return entry.to ?? "추가 설명";
-    case "verify": return entry.to ?? "공감 학생 확인";
-    default: return entry.action;
-  }
-}
+/** 신고 관리 위쪽 탭 — statusFilter 값과 같다. "open" 은 공개된 신고 중 아직 처리 완료가 아닌 것 */
+const REPORT_TABS = [
+  { filter: "open", label: "처리할 신고" },
+  { filter: "pending", label: "접수 대기" },
+  { filter: "moderation-held", label: "공개 전 검토" },
+  { filter: "overdue", label: "기한 초과" },
+  { filter: "completed", label: "처리 완료" },
+  { filter: "all", label: "전체" },
+] as const;
 
 /** 공식 홈페이지 주소에서 학교 ID 후보를 만든다. (예: https://gahs-h.goegm.kr → gahs-h) */
 function suggestSchoolId(website: string): string {
@@ -121,12 +96,13 @@ export function StaffPortal({ schoolId, schoolName, reports, onRefresh }: StaffP
   const [lastSyncedAt, setLastSyncedAt] = useState<Date | null>(null);
   /** 마지막으로 받은 목록 — 신고 id → 추가 설명 수 */
   const knownRef = useRef<Map<string, number> | null>(null);
-  const [deletingId, setDeletingId] = useState<string | null>(null);
+  /** 오른쪽 상세 패널에 연 신고 */
+  const [selectedId, setSelectedId] = useState<string | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const [search, setSearch] = useState("");
-  const [statusFilter, setStatusFilter] = useState("all");
+  const [statusFilter, setStatusFilter] = useState("open");
   const [riskFilter, setRiskFilter] = useState("all");
   const [sortMode, setSortMode] = useState<"risk" | "deadline" | "metoo">("risk");
   const [staffReports, setStaffReports] = useState<StaffReport[] | null>(null);
@@ -144,14 +120,15 @@ export function StaffPortal({ schoolId, schoolName, reports, onRefresh }: StaffP
 
   const summary = useMemo(() => {
     const open = displayedReports.filter((report) => report.moderationStatus !== "held" && report.status !== "completed");
-    return {
-      total: displayedReports.length,
-      pending: displayedReports.filter((report) => report.status === "pending" && report.moderationStatus !== "held").length,
-      held: displayedReports.filter((report) => report.moderationStatus === "held").length,
-      active: open.filter((report) => report.status !== "pending").length,
-      urgent: displayedReports.filter((report) => report.riskLevel === "긴급" || report.riskLevel === "높음").length,
+    const counts: Record<string, number> = {
+      all: displayedReports.length,
+      open: open.length,
+      pending: open.filter((report) => report.status === "pending").length,
+      "moderation-held": displayedReports.filter((report) => report.moderationStatus === "held").length,
       overdue: open.filter((report) => computeSla(report).overdue).length,
+      completed: displayedReports.filter((report) => report.moderationStatus !== "held" && report.status === "completed").length,
     };
+    return counts;
   }, [displayedReports]);
 
   const visibleReports = useMemo(() => {
@@ -160,6 +137,7 @@ export function StaffPortal({ schoolId, schoolName, reports, onRefresh }: StaffP
     return displayedReports
       .filter((report) => {
         if (statusFilter === "all") return true;
+        if (statusFilter === "open") return report.moderationStatus !== "held" && report.status !== "completed";
         if (statusFilter === "moderation-held") return report.moderationStatus === "held";
         if (statusFilter === "overdue") return report.moderationStatus !== "held" && computeSla(report).overdue;
         return report.moderationStatus !== "held" && report.status === statusFilter;
@@ -180,6 +158,23 @@ export function StaffPortal({ schoolId, schoolName, reports, onRefresh }: StaffP
         return riskA - riskB || new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime();
       });
   }, [displayedReports, search, statusFilter, riskFilter, sortMode]);
+
+  /** 줄을 누르면 상세 패널을 연다. 연 신고의 "새 신고" 표시는 지운다. */
+  const openReport = useCallback((id: string) => {
+    setSelectedId(id);
+    setError("");
+    setNotice("");
+    setFresh((current) => {
+      if (!current.has(id)) return current;
+      const next = new Map(current);
+      next.delete(id);
+      return next;
+    });
+  }, []);
+  const closeReport = useCallback(() => setSelectedId(null), []);
+  // 상태를 바꿔 지금 탭에서 빠진 신고도 패널은 계속 보여 준다(목록 위치만 없어진다).
+  const selectedReport = selectedId ? displayedReports.find((report) => report.id === selectedId) ?? null : null;
+  const selectedIndex = selectedReport ? visibleReports.findIndex((report) => report.id === selectedReport.id) : -1;
 
   const exportCsv = () => {
     const columns = ["접수번호", "접수일시", "학교", "위치 유형", "세부 위치", "분류", "위험도", "상태", "처리 기한", "나도 겪었어요", "제목", "신고 내용", "담당자", "처리 메모", "학생 답변", "만족도"];
@@ -420,7 +415,6 @@ export function StaffPortal({ schoolId, schoolName, reports, onRefresh }: StaffP
       const json = await res.json();
       if (!res.ok || !json.ok) throw new Error(json.error || "신고를 삭제하지 못했습니다.");
       setNotice(`${report.id} 신고를 삭제했습니다. 관리자는 '삭제된 신고'에서 되살릴 수 있습니다.`);
-      setDeletingId(null);
       await afterChange();
     } catch (err) { setError(err instanceof Error ? err.message : "신고를 삭제하지 못했습니다."); }
     finally { setBusyId(null); }
@@ -630,140 +624,87 @@ export function StaffPortal({ schoolId, schoolName, reports, onRefresh }: StaffP
       </div>}
 
       {activeSection === "reports" && <>
-      <div className="flex flex-wrap items-end justify-between gap-2">
-        <h1 className="text-[26px] leading-snug text-slate-900">신고 관리</h1>
-        <p className="text-sm text-slate-500">{visibleReports.length}건 표시 · 처리 기한 긴급 1일 · 높음 3일 · 중간 7일 · 낮음 14일</p>
+      <div className="flex flex-wrap items-end justify-between gap-x-4 gap-y-2">
+        <div>
+          <h1 className="text-[26px] leading-snug text-slate-900">신고 관리</h1>
+          <p className="mt-1 flex flex-wrap items-center gap-x-2 text-xs text-slate-500">
+            <span className="inline-flex items-center gap-1"><RefreshCw className="h-3 w-3" />30초마다 자동 갱신{lastSyncedAt ? ` · 마지막 ${lastSyncedAt.toLocaleTimeString("ko-KR", { hour: "2-digit", minute: "2-digit", second: "2-digit" })}` : ""}</span>
+            <button type="button" onClick={() => void refreshStaffReports()} className="font-semibold text-blue-700 hover:underline">지금 새로고침</button>
+          </p>
+        </div>
+        <button type="button" onClick={exportCsv} disabled={visibleReports.length === 0} className="inline-flex h-10 shrink-0 items-center justify-center gap-2 rounded-xl border border-slate-300 bg-white px-3.5 text-sm font-semibold text-slate-700 hover:border-slate-400 disabled:opacity-50"><Download className="h-4 w-4 text-slate-500" /> 보이는 목록 CSV</button>
       </div>
-      <div className="grid grid-cols-3 gap-y-4 rounded-2xl border border-slate-200 bg-white py-4 sm:grid-cols-6">
-        {[
-          { label: "전체", value: summary.total, dot: "bg-slate-300", filter: "all" },
-          { label: "접수 대기", value: summary.pending, dot: "bg-slate-400", filter: "pending" },
-          { label: "검토 대기", value: summary.held, dot: "bg-amber-400", filter: "moderation-held" },
-          { label: "처리 중", value: summary.active, dot: "bg-blue-500", filter: null },
-          { label: "높음 이상", value: summary.urgent, dot: "bg-orange-400", filter: null },
-          { label: "기한 초과", value: summary.overdue, dot: "bg-rose-500", filter: "overdue" },
-        ].map((item, index) => {
-          const body = <><span className="flex items-center gap-1.5 text-xs font-medium text-slate-500"><span className={`h-2 w-2 rounded-full ${item.dot}`} />{item.label}</span><span className={`mt-1 block font-display text-[26px] leading-none ${item.label === "기한 초과" && item.value > 0 ? "text-rose-600" : "text-slate-900"}`}>{item.value}</span></>;
-          const edge = index % 3 === 0 ? "" : "border-l border-slate-100";
-          const edgeSm = index === 0 ? "sm:border-l-0" : "sm:border-l sm:border-slate-100";
-          return item.filter ? (
-            <button key={item.label} type="button" onClick={() => { setStatusFilter(item.filter!); setRiskFilter("all"); }} aria-pressed={statusFilter === item.filter} className={`px-4 text-left sm:px-5 ${edge} ${edgeSm} ${statusFilter === item.filter && item.filter !== "all" ? "[&>span:last-child]:text-blue-700" : ""}`}>{body}</button>
-          ) : (
-            <div key={item.label} className={`px-4 sm:px-5 ${edge} ${edgeSm}`}>{body}</div>
+
+      <nav aria-label="신고 분류" className="-mx-1 flex gap-5 overflow-x-auto border-b border-slate-200 px-1">
+        {REPORT_TABS.map((tab) => {
+          const active = statusFilter === tab.filter;
+          const count = summary[tab.filter] ?? 0;
+          const alert = (tab.filter === "overdue" || tab.filter === "moderation-held") && count > 0;
+          return (
+            <button key={tab.filter} type="button" onClick={() => setStatusFilter(tab.filter)} aria-pressed={active} className={`-mb-px flex shrink-0 items-center gap-1.5 whitespace-nowrap border-b-[3px] pb-2.5 pt-1 text-[15px] ${active ? "border-blue-600 font-bold text-slate-900" : "border-transparent font-medium text-slate-500 hover:text-slate-800"}`}>
+              {tab.label}
+              <span className={`text-sm tabular-nums ${alert ? "font-bold text-rose-600" : active ? "font-bold text-blue-700" : "text-slate-400"}`}>{count}</span>
+            </button>
           );
         })}
-      </div>
-      <div className="flex flex-col gap-2 sm:flex-row sm:flex-wrap sm:items-center">
+      </nav>
+
+      <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
         <label className="relative min-w-0 flex-1">
           <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
           <input value={search} onChange={(event) => setSearch(event.target.value)} placeholder="접수번호, 내용, 위치, 담당자로 찾기" className="h-10 w-full pl-9 pr-3 text-sm" aria-label="신고 검색" />
         </label>
-        <select value={statusFilter} onChange={(event) => setStatusFilter(event.target.value)} className="h-10 px-3 text-sm" aria-label="상태 필터">
-          <option value="all">모든 상태</option><option value="overdue">기한 초과</option><option value="moderation-held">안전성 검토 대기</option>{Object.entries(STATUS_MAP).map(([key, value]) => <option key={key} value={key}>{value.label}</option>)}
-        </select>
-        <select value={riskFilter} onChange={(event) => setRiskFilter(event.target.value)} className="h-10 px-3 text-sm" aria-label="위험도 필터">
-          <option value="all">모든 위험도</option>{Object.keys(RISK_LEVEL_MAP).map((level) => <option key={level} value={level}>{level}</option>)}
-        </select>
-        <select value={sortMode} onChange={(event) => setSortMode(event.target.value as typeof sortMode)} className="h-10 px-3 text-sm" aria-label="정렬">
-          <option value="risk">위험도·최근 순</option><option value="deadline">처리 기한 임박 순</option><option value="metoo">나도 겪었어요 많은 순</option>
-        </select>
-        <button type="button" onClick={exportCsv} disabled={visibleReports.length === 0} className="inline-flex h-10 shrink-0 items-center justify-center gap-2 rounded-xl border border-slate-300 bg-white px-3.5 text-sm font-semibold text-slate-700 hover:border-slate-400 disabled:opacity-50"><Download className="h-4 w-4 text-slate-500" /> CSV</button>
+        <div className="flex gap-2">
+          <select value={statusFilter} onChange={(event) => setStatusFilter(event.target.value)} className="h-10 min-w-0 flex-1 px-3 text-sm sm:flex-none" aria-label="상태 필터">
+            {REPORT_TABS.map((tab) => <option key={tab.filter} value={tab.filter}>{tab.label}</option>)}
+            <optgroup label="처리 상태">{Object.entries(STATUS_MAP).map(([key, value]) => <option key={key} value={key}>{value.label}</option>)}</optgroup>
+          </select>
+          <select value={riskFilter} onChange={(event) => setRiskFilter(event.target.value)} className="h-10 min-w-0 flex-1 px-3 text-sm sm:flex-none" aria-label="위험도 필터">
+            <option value="all">모든 위험도</option>{Object.keys(RISK_LEVEL_MAP).map((level) => <option key={level} value={level}>{level}</option>)}
+          </select>
+          <select value={sortMode} onChange={(event) => setSortMode(event.target.value as typeof sortMode)} className="h-10 min-w-0 flex-1 px-3 text-sm sm:flex-none" aria-label="정렬">
+            <option value="risk">위험도 순</option><option value="deadline">기한 임박 순</option><option value="metoo">공감 많은 순</option>
+          </select>
+        </div>
       </div>
+
       {fresh.size > 0 && (
         <div role="status" className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-blue-200 bg-blue-50 px-4 py-3 text-sm text-blue-900">
           <span><strong>{[freshNew ? `새 신고 ${freshNew}건` : null, freshFollowups ? `학생 추가 설명 ${freshFollowups}건` : null].filter(Boolean).join(" · ")}</strong>이 들어왔습니다. 목록에 표시했습니다.</span>
-          <button type="button" onClick={() => setFresh(new Map())} className="rounded-lg border border-blue-200 bg-white px-3 py-1.5 text-xs font-bold text-blue-800">확인</button>
+          <button type="button" onClick={() => setFresh(new Map())} className="rounded-lg border border-blue-200 bg-white px-3 py-1.5 text-xs font-bold text-blue-800">모두 확인</button>
         </div>
       )}
-      <p className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-slate-500">
-        <span className="inline-flex items-center gap-1"><RefreshCw className="h-3 w-3" />30초마다 자동 갱신{lastSyncedAt ? ` · 마지막 ${lastSyncedAt.toLocaleTimeString("ko-KR", { hour: "2-digit", minute: "2-digit", second: "2-digit" })}` : ""}</span>
-        <button type="button" onClick={() => void refreshStaffReports()} className="text-xs font-semibold text-blue-700 hover:underline">지금 새로고침</button>
-      </p>
-      {displayedReports.length === 0 ? <p className="rounded-2xl border border-slate-200 bg-white p-10 text-center text-slate-500">접수된 신고가 없습니다.</p> : visibleReports.length === 0 ? <p className="rounded-2xl border border-slate-200 bg-white p-10 text-center text-slate-500">조건에 맞는 신고가 없습니다.</p> : visibleReports.map((report) => {
-        const sla = computeSla(report);
-        const suspicious = report.reporter.blocked || report.reporter.deviceReportCount >= 5;
-        const held = report.moderationStatus === "held";
-        const status = STATUS_MAP[report.status];
-        const place = [report.locationType || report.location, report.locationDetail, report.buildingName, report.floor, report.department, report.grade ? `${report.grade}학년` : null, report.className, report.roomName].filter(Boolean).join(" · ");
-        const slaClass = sla.overdue ? "font-bold text-rose-600" : sla.daysLeft !== null && sla.daysLeft <= 1 ? "font-semibold text-amber-700" : sla.completedLate ? "text-rose-600" : "text-slate-500";
-        return (
-        <article key={`${report.id}-${report.updatedAt}`} className={`flex overflow-hidden rounded-2xl border bg-white ${sla.overdue && !held ? "border-rose-300" : "border-slate-200"}`}>
-          <span aria-hidden="true" className={`w-1.5 shrink-0 ${held ? "bg-amber-400" : report.riskLevel ? RISK_BAR[report.riskLevel] : "bg-slate-200"}`} />
-          <div className="min-w-0 flex-1">
-          <div className="p-4 sm:p-5">
-          {held && <div className="mb-4 rounded-xl border border-amber-200 bg-amber-50 p-4"><p className="flex items-center gap-2 font-bold text-amber-900"><ShieldAlert className="h-4 w-4" />공개 보류 · 운영진 검토가 필요해요</p><p className="mt-1 text-sm text-amber-800">{report.moderationReason || "자동 안전성 검사에서 검토 대상으로 분류했습니다."}</p>{(report.photos?.length ?? 0) > 0 && <div className="mt-3"><PhotoGallery photos={report.photos ?? []} title="검토 대기 첨부 사진" /></div>}<div className="mt-3 flex flex-wrap gap-2"><button type="button" disabled={busyId === report.id} onClick={() => moderate(report, "approve")} className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 px-3.5 py-2 text-sm font-bold text-white hover:bg-emerald-700 disabled:opacity-50"><Check className="h-4 w-4" /> 승인하고 공개</button><button type="button" disabled={busyId === report.id || !canDelete} title={canDelete ? undefined : deleteHint} onClick={() => moderate(report, "reject")} className="inline-flex items-center gap-1.5 rounded-xl border border-rose-200 bg-white px-3.5 py-2 text-sm font-bold text-rose-700 disabled:opacity-50"><Trash2 className="h-4 w-4" /> 삭제</button>{!canDelete && <span className="self-center text-xs text-amber-800">{deleteHint}</span>}</div></div>}
-            <div className="flex flex-wrap items-start justify-between gap-x-4 gap-y-1">
-              <div className="min-w-0">
-                <p className="flex flex-wrap items-center gap-x-2 text-xs">
-                  {fresh.get(report.id) === "new" && <span className="font-bold text-blue-700">새 신고</span>}
-                  {fresh.get(report.id) === "followup" && <span className="font-bold text-indigo-700">새 추가 설명</span>}
-                  <span className="font-mono text-slate-400">{report.id}</span>
-                </p>
-                <h2 className="mt-1 text-[17px] font-bold leading-snug text-slate-900">{report.title || "시설 문제 신고"}</h2>
-                <p className="mt-0.5 text-sm text-slate-600">{place} · {report.category}</p>
-              </div>
-              <span className={`inline-flex shrink-0 items-center gap-1.5 text-sm font-semibold ${status.textColor}`}><span className={`h-2 w-2 rounded-full ${status.dotClass}`} />{status.label}</span>
-            </div>
-            <p className="mt-3 whitespace-pre-wrap text-[15px] leading-relaxed text-slate-800">{report.description}</p>
-            {!held && (report.photos?.length ?? 0) > 0 && <div className="mt-3 max-w-xl"><PhotoGallery photos={report.photos ?? []} /></div>}
-            <p className="mt-3 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-slate-500">
-              <span className={report.riskLevel ? `font-semibold ${RISK_LEVEL_MAP[report.riskLevel].textColor}` : ""}>위험도 {report.riskLevel || "분석 대기"}</span>
-              {!held && <span className={`inline-flex items-center gap-1 ${slaClass}`}><Clock className="h-3 w-3" />{slaLabel(sla)}</span>}
-              {(report.meTooCount ?? 0) > 0 && <span className="inline-flex items-center gap-1 font-semibold text-rose-600"><HandHeart className="h-3 w-3" />나도 겪었어요 {report.meTooCount}</span>}
-              {report.feedback && <span className={`font-semibold ${report.feedback.resolved ? "text-emerald-700" : "text-amber-700"}`}>{report.feedback.resolved ? "신고자: 해결됨" : "신고자: 아직 미해결"}</span>}
-              {report.verification && report.verification.fixed + report.verification.notFixed > 0 && <span title="공감했던 학생들의 확인">공감 학생 확인 — 고쳐졌어요 {report.verification.fixed} · 아직 그대로 {report.verification.notFixed}</span>}
-              {report.noise && <span className="inline-flex items-center gap-1 text-indigo-700" title="휴대폰으로 잰 추정치"><Volume2 className="h-3 w-3" />{formatNoise(report.noise)}</span>}
-              {suspicious && <span className="font-bold text-slate-900">{report.reporter.blocked ? "검토 대상 기기" : `같은 기기 신고 ${report.reporter.deviceReportCount}건`}</span>}
-            </p>
-            {report.feedback?.comment && <p className="mt-3 border-l-2 border-slate-300 pl-3 text-sm text-slate-700">신고자 의견: {report.feedback.comment}</p>}
-            {(report.followups?.length ?? 0) > 0 && (
-              <div className="mt-4 space-y-3 border-l-2 border-indigo-300 pl-4">
-                <p className="flex items-center gap-1.5 text-xs font-bold text-indigo-800"><MessageSquarePlus className="h-3.5 w-3.5" />학생이 덧붙인 설명 {report.followups!.length}건 <span className="font-normal text-slate-500">· 신고한 학생과 운영진·교사만 봐요</span></p>
-                {report.followups!.map((followup) => (
-                  <div key={followup.id} className="text-sm">
-                    <p className="text-xs text-slate-500">{new Date(followup.at).toLocaleString("ko-KR")}{followup.held ? ` · 안전성 확인 필요 (${followup.heldReason || "자동 검사"})` : ""}</p>
-                    <p className="mt-0.5 whitespace-pre-wrap leading-relaxed text-slate-800">{followup.text}</p>
-                    {followup.photos.length > 0 && <div className="mt-2"><PhotoGallery photos={followup.photos} title="추가 설명 사진" /></div>}
-                  </div>
-                ))}
-              </div>
-            )}
-            <p className="mt-3 text-xs text-slate-400">접수 {new Date(report.createdAt).toLocaleString("ko-KR")} · 기한 {new Date(sla.dueAt).toLocaleString("ko-KR", { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" })}{report.assignee ? ` · 담당 ${report.assignee}` : " · 담당자 미지정"}</p>
-          </div>
-          <form onSubmit={(event) => saveReport(event, report)} className="grid gap-3 border-t border-slate-100 bg-slate-50 p-4 sm:p-5 md:grid-cols-2">
-            <label className="text-xs font-semibold text-slate-600">처리 상태<select name="status" defaultValue={report.status} className="mt-1 block h-10 w-full px-3 text-sm">{Object.entries(STATUS_MAP).map(([key, value]) => <option key={key} value={key}>{value.label}</option>)}</select></label>
-            <label className="text-xs font-semibold text-slate-600">담당자<input name="assignee" defaultValue={report.assignee || ""} maxLength={100} className="mt-1 block h-10 w-full px-3 text-sm" placeholder="담당 부서 또는 담당자" /></label>
-            <label className="text-xs font-semibold text-slate-600">처리 메모 <span className="font-normal text-slate-400">(공개 — 신고 상세의 "처리 결과")</span><textarea name="resolutionNote" defaultValue={report.resolutionNote || ""} maxLength={1000} rows={2} className="mt-1 block w-full px-3 py-2 text-sm" placeholder="확인 및 조치 내용을 입력하세요" /></label>
-            <label className="text-xs font-semibold text-slate-600">신고한 학생에게 답변 <span className="font-normal text-slate-400">(그 학생에게만 보여요)</span><textarea name="reporterReply" defaultValue={report.reporterReply || ""} maxLength={1000} rows={2} className="mt-1 block w-full px-3 py-2 text-sm" placeholder="예: 알려줘서 고마워요. 이번 주 금요일에 교체할 예정이에요." /></label>
-            <div className="flex flex-wrap items-center gap-2 md:col-span-2">
-              <button disabled={busyId === report.id} className="inline-flex items-center gap-2 rounded-xl bg-blue-600 px-4 py-2.5 text-sm font-bold text-white hover:bg-blue-700 disabled:opacity-60"><Save className="h-4 w-4" />{busyId === report.id ? "저장 중…" : "처리 내용 저장"}</button>
-              {!held && <button type="button" onClick={() => printWorkOrder(report)} className="inline-flex items-center gap-1.5 rounded-xl border border-slate-300 bg-white px-3.5 py-2.5 text-sm font-semibold text-slate-700 hover:border-slate-400"><Printer className="h-4 w-4 text-slate-500" />작업 요청서</button>}
-              <span className="flex-1" />
-              {role === "staff" && <button type="button" disabled={busyId === report.id || !canDelete} title={canDelete ? undefined : deleteHint} onClick={() => markSpam(report)} className="inline-flex items-center gap-1.5 rounded-xl px-3 py-2.5 text-sm font-semibold text-slate-500 hover:bg-white hover:text-rose-700 disabled:opacity-60"><Ban className="h-4 w-4" />장난 신고</button>}
-              {role === "staff" && <button type="button" disabled={busyId === report.id || !canDelete} title={canDelete ? undefined : deleteHint} onClick={() => setDeletingId(deletingId === report.id ? null : report.id)} aria-expanded={deletingId === report.id} className="inline-flex items-center gap-1.5 rounded-xl px-3 py-2.5 text-sm font-semibold text-rose-600 hover:bg-white disabled:opacity-60"><Trash2 className="h-4 w-4" />삭제</button>}
-              {role === "staff" && !canDelete && <span className="w-full text-right text-xs text-slate-500">{deleteHint}</span>}
-            </div>
-          </form>
-          {deletingId === report.id && (
-            <form onSubmit={(event) => deleteReport(event, report)} className="space-y-2 border-t border-rose-200 bg-rose-50 p-4 sm:p-5">
-              <label className="block text-xs font-semibold text-rose-900">삭제 사유 (필수 — 처리 이력과 운영 기록에 남습니다)
-                <textarea name="reason" required minLength={2} maxLength={300} rows={2} placeholder="예: 같은 내용 중복 신고 (REP-…와 같음)" className="mt-1 block w-full px-3 py-2 text-sm" />
-              </label>
-              <div className="flex flex-wrap items-center gap-2">
-                <button disabled={busyId === report.id} className="inline-flex items-center gap-1.5 rounded-xl bg-rose-600 px-3.5 py-2 text-sm font-bold text-white disabled:opacity-60"><Trash2 className="h-4 w-4" />삭제하기</button>
-                <button type="button" onClick={() => setDeletingId(null)} className="rounded-xl border border-slate-300 bg-white px-3.5 py-2 text-sm font-semibold text-slate-700">취소</button>
-                <span className="text-xs text-slate-600">공개 목록에서 내려가고, 관리자는 '삭제된 신고'에서 되살릴 수 있습니다. 사진은 30일 동안 보관됩니다.</span>
-              </div>
-            </form>
-          )}
-          {report.history.length > 0 && <details className="border-t border-slate-100 px-4 py-3 sm:px-5">
-            <summary className="flex cursor-pointer items-center gap-1.5 text-xs font-semibold text-slate-500 hover:text-slate-800"><History className="h-3.5 w-3.5" /> 처리 이력 {report.history.length}건</summary>
-            <ol className="mt-2 space-y-1">{[...report.history].reverse().map((entry, index) => <li key={`${entry.at}-${index}`} className="text-xs text-slate-600"><span className="font-mono text-slate-400">{new Date(entry.at).toLocaleString("ko-KR")}</span> · <strong className="text-slate-700">{actorLabel(entry)}</strong> · {describeHistory(entry)}</li>)}</ol>
-          </details>}
-          </div>
-        </article>
-        );
-      })}
+
+      {displayedReports.length === 0 ? <p className="rounded-2xl border border-slate-200 bg-white p-10 text-center text-slate-500">접수된 신고가 없습니다.</p> : visibleReports.length === 0 ? <p className="rounded-2xl border border-slate-200 bg-white p-10 text-center text-slate-500">{statusFilter === "open" && !search && riskFilter === "all" ? "처리할 신고가 없습니다. 모두 처리했어요." : "조건에 맞는 신고가 없습니다."}</p> : (
+        <div className="overflow-hidden rounded-2xl border border-slate-200 bg-white">
+          <StaffReportListHeader />
+          <ul className="divide-y divide-slate-100">
+            {visibleReports.map((report) => <StaffReportRow key={report.id} report={report} fresh={fresh.get(report.id)} selected={report.id === selectedId} onOpen={() => openReport(report.id)} />)}
+          </ul>
+        </div>
+      )}
+      <p className="text-xs text-slate-500">{visibleReports.length}건 · 처리 기한은 접수부터 긴급 1일 · 높음 3일 · 중간 7일 · 낮음 14일</p>
+
+      {selectedReport && (
+        <StaffReportDrawer
+          report={selectedReport}
+          position={selectedIndex >= 0 ? { index: selectedIndex, total: visibleReports.length } : null}
+          onPrev={selectedIndex > 0 ? () => openReport(visibleReports[selectedIndex - 1].id) : undefined}
+          onNext={selectedIndex >= 0 && selectedIndex < visibleReports.length - 1 ? () => openReport(visibleReports[selectedIndex + 1].id) : undefined}
+          onClose={closeReport}
+          role={role}
+          canDelete={canDelete}
+          deleteHint={deleteHint}
+          busy={busyId === selectedReport.id}
+          error={error}
+          notice={notice}
+          onSave={(event) => saveReport(event, selectedReport)}
+          onModerate={(action) => void moderate(selectedReport, action)}
+          onSpam={() => void markSpam(selectedReport)}
+          onDelete={(event) => void deleteReport(event, selectedReport)}
+          onPrint={() => printWorkOrder(selectedReport)}
+        />
+      )}
       </>}
       </div>
     </section>
