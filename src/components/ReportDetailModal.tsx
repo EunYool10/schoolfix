@@ -105,6 +105,7 @@ export function ReportDetailModal({
               <InfoCell label="장소" value={[report.locationType || report.location, detailedLocation].filter(Boolean).join(" · ") || "직접 확인 필요"} />
               <InfoCell label="문제 종류" value={report.category} />
               <InfoCell label="접수일" value={new Date(report.createdAt).toLocaleDateString("ko-KR")} />
+              {report.assignee && <InfoCell label="담당자" value={report.assignee} />}
             </dl>
 
             <div className="space-y-1.5">
@@ -139,6 +140,7 @@ export function ReportDetailModal({
               createdAt={report.createdAt}
               reviewedAt={report.reviewedAt}
               assignedAt={report.assignedAt}
+              assignee={report.assignee}
               scheduledAt={report.scheduledAt}
               inProgressAt={report.inProgressAt}
               completedAt={report.completedAt}
