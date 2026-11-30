@@ -233,6 +233,10 @@ interface StoredReport {
   deleteReason?: string | null;
   /** 신고한 학생이 나중에 덧붙인 설명 (신고한 학생과 운영진·교사만 본다) */
   followups?: ReportFollowup[];
+  /** 중복 신고 합치기 — 이 신고를 합친 원래 신고 id. 값이 있으면 deletedAt 도 있다. */
+  mergedInto?: string | null;
+  /** 이 신고에 합쳐진 중복 신고 id. 공감 수에 더한다. */
+  mergedFrom?: string[];
   /** 신고할 때 휴대폰으로 잰 소음 (숫자만. 소리는 저장하지 않는다) */
   noise?: NoiseMeasurement | null;
   /** 처리 완료 뒤 공감했던 학생들의 "진짜 고쳐졌나요?" 응답 (reportVerify.ts) */
@@ -252,7 +256,7 @@ interface ReportHistoryEntry {
   actor: "staff" | "teacher" | "reporter" | "system";
   /** 개인 계정 이름 또는 공용 계정 표시. 예전 이력과 신고자 이력에는 없다. */
   actorName?: string | null;
-  action: "status" | "assignee" | "reply" | "moderation" | "feedback" | "spam" | "delete" | "restore" | "followup" | "verify";
+  action: "status" | "assignee" | "reply" | "moderation" | "feedback" | "spam" | "delete" | "restore" | "followup" | "verify" | "merge";
   from?: string | null;
   to?: string | null;
 }
@@ -283,6 +287,28 @@ const MAX_FOLLOWUP_PHOTOS = 3;
 
 /** 이력이 끝없이 늘어나지 않게 최근 것만 남긴다. */
 const MAX_HISTORY = 100;
+
+/** 처리 상태 이름 — 운영 기록에 남길 때 쓴다 */
+const STATUS_LABEL_KO: Record<string, string> = { pending: "접수 대기", reviewing: "확인 중", assigned: "담당자 배정", scheduled: "조치 예정", in_progress: "처리 중", completed: "처리 완료" };
+
+/** 처리 상태를 바꾸고 이력과 단계별 시각을 남긴다. 단건 처리와 여러 건 처리가 같이 쓴다. */
+function applyStatus(report: StoredReport, status: StoredReport["status"], actor: Pick<ReportHistoryEntry, "actor" | "actorName">, now: string) {
+  if (report.status !== status) addHistory(report, { ...actor, action: "status", from: report.status, to: status }, now);
+  report.status = status;
+  if (status === "reviewing" && !report.reviewedAt) report.reviewedAt = now;
+  if (status === "assigned" && !report.assignedAt) report.assignedAt = now;
+  if (status === "scheduled" && !report.scheduledAt) report.scheduledAt = now;
+  if (status === "in_progress" && !report.inProgressAt) report.inProgressAt = now;
+  if (status === "completed" && !report.completedAt) report.completedAt = now;
+  // 완료를 되돌리면 완료 시각도 지운다. 남겨 두면 다시 완료할 때 옛 시각이 유지되어
+  // 처리 시간·월별 완료 수·만족도 재응답 판단이 틀어진다.
+  if (status !== "completed") report.completedAt = null;
+}
+
+function applyAssignee(report: StoredReport, assignee: string, actor: Pick<ReportHistoryEntry, "actor" | "actorName">, now: string) {
+  if ((report.assignee ?? "") !== assignee) addHistory(report, { ...actor, action: "assignee", from: report.assignee ?? null, to: assignee || null }, now);
+  report.assignee = assignee || null;
+}
 function addHistory(report: StoredReport, entry: Omit<ReportHistoryEntry, "at">, at = new Date().toISOString()) {
   report.history = [...(report.history ?? []), { at, ...entry }].slice(-MAX_HISTORY);
 }
@@ -623,6 +649,32 @@ interface NotificationSettings {
   lastMonthlyReport: string | null;
   /** 이미 적용한 총괄 비상 복구(OWNER_RESET_*)의 지문. 재시작할 때마다 다시 적용하지 않게 한다. */
   ownerResetApplied?: string | null;
+  /** 운영진이 처리 메모·학생 답변에 넣어 쓰는 자주 쓰는 문구. 저장한 적이 없으면 기본 문구를 쓴다. */
+  replyTemplates?: ReplyTemplate[];
+}
+
+interface ReplyTemplate {
+  id: string;
+  /** note: 처리 메모(공개), reply: 신고한 학생에게만 보이는 답변 */
+  kind: "note" | "reply";
+  text: string;
+}
+
+const MAX_REPLY_TEMPLATES = 40;
+const DEFAULT_REPLY_TEMPLATES: ReplyTemplate[] = [
+  { id: "note-checked", kind: "note", text: "현장을 확인했습니다. 조치 일정을 정해 다시 알려 드릴게요." },
+  { id: "note-vendor", kind: "note", text: "업체에 수리를 요청했습니다. 부품이 오면 바로 고칠 예정입니다." },
+  { id: "note-done", kind: "note", text: "수리를 마쳤습니다. 같은 문제가 다시 생기면 새로 알려 주세요." },
+  { id: "note-nofault", kind: "note", text: "현장을 확인했지만 문제를 찾지 못했습니다. 계속 불편하면 위치를 더 자세히 알려 주세요." },
+  { id: "reply-thanks", kind: "reply", text: "알려 줘서 고마워요. 담당 선생님께 전달했어요." },
+  { id: "reply-week", kind: "reply", text: "이번 주 안에 고칠 예정이에요. 조금만 기다려 주세요." },
+  { id: "reply-wait", kind: "reply", text: "업체 수리가 필요해서 시간이 조금 걸려요. 기다려 줘서 고마워요." },
+  { id: "reply-done", kind: "reply", text: "고쳤어요! 아직 불편하면 다시 알려 주세요." },
+];
+
+function loadReplyTemplates(): ReplyTemplate[] {
+  const saved = loadNotificationSettings().replyTemplates;
+  return Array.isArray(saved) ? saved : DEFAULT_REPLY_TEMPLATES;
 }
 
 const DEFAULT_NOTIFICATION_SETTINGS: NotificationSettings = { allReports: true, urgent: true, applications: true, monthly: true, lastMonthlyReport: null };
@@ -830,6 +882,20 @@ function notifyReporter(report: StoredReport, change: Parameters<typeof buildRep
   const message = buildReportPush(report, change);
   if (!message) return;
   sendPushAndPrune(recipientsFor(loadPushRecords(), reportOwnerHashes(report)), message);
+}
+
+/**
+ * 이 신고에 합쳐진 중복 신고를 한 학생에게도 처리 상태 알림을 보낸다.
+ * 알림을 누르면 원래 신고가 열린다. 원래 신고의 학생 답변은 보내지 않는다.
+ */
+function notifyMergedReporters(target: StoredReport, all: StoredReport[], change: { status: { from: string; to: string } }) {
+  if (!pushEnabled() || !target.mergedFrom?.length) return;
+  const records = loadPushRecords();
+  for (const dup of all) {
+    if (dup.mergedInto !== target.id) continue;
+    const message = buildReportPush({ id: target.id, schoolId: target.schoolId, title: dup.title }, change);
+    if (message) sendPushAndPrune(recipientsFor(records, reportOwnerHashes(dup)), message);
+  }
 }
 
 /**
@@ -1070,7 +1136,7 @@ function toPublicReport(r: StoredReport) {
     scheduledAt: r.scheduledAt ?? null,
     inProgressAt: r.inProgressAt ?? null,
     completedAt: r.completedAt ?? null,
-    meTooCount: r.meTooHashes?.length ?? 0,
+    meTooCount: (r.meTooHashes?.length ?? 0) + (r.mergedFrom?.length ?? 0),
     noise: r.noise ?? null,
     // 처리 완료된 신고에 공감한 학생들이 남긴 확인 수 (누가 눌렀는지는 내보내지 않는다)
     verification: r.status === "completed" ? verificationCounts(r) : null,
@@ -1089,6 +1155,29 @@ function toMyReport(r: StoredReport) {
     feedback: r.feedback ?? null,
     // 내가 덧붙인 설명. 사진은 운영진만 열 수 있어 장수만 알려 준다.
     followups: (r.followups ?? []).map((followup) => ({ id: followup.id, at: followup.at, text: followup.text, photoCount: followup.photos.length })),
+  };
+}
+
+/**
+ * 다른 신고에 합쳐진 내 신고 — 내가 쓴 내용에 원래 신고의 공개 처리 상황을 붙인다.
+ * 원래 신고의 학생 답변·만족도·추가 설명은 그 신고를 한 학생 것이라 넣지 않는다.
+ */
+function toMergedMyReport(dup: StoredReport, target: StoredReport) {
+  const progress = toPublicReport(target);
+  return {
+    ...toMyReport(dup),
+    status: progress.status,
+    assignee: progress.assignee,
+    resolutionNote: progress.resolutionNote,
+    reviewedAt: progress.reviewedAt,
+    assignedAt: progress.assignedAt,
+    scheduledAt: progress.scheduledAt,
+    inProgressAt: progress.inProgressAt,
+    completedAt: progress.completedAt,
+    meTooCount: progress.meTooCount,
+    verification: progress.verification,
+    mergedInto: { id: target.id, title: progress.title },
+    updatedAt: target.updatedAt > dup.updatedAt ? target.updatedAt : dup.updatedAt,
   };
 }
 
@@ -2118,6 +2207,7 @@ async function applyBackup(backup: ReturnType<typeof buildBackupSnapshot>) {
       for (const key of ["allReports", "urgent", "applications", "monthly"] as const) {
         if (typeof restored[key] === "boolean") next[key] = restored[key] as boolean;
       }
+      if (Array.isArray(restored.replyTemplates)) next.replyTemplates = restored.replyTemplates;
       await saveNotificationSettings(next);
     });
   }
@@ -2530,6 +2620,12 @@ app.post("/api/staff/reports/:id/restore", async (req, res) => {
       report.deletedBy = null;
       report.deleteReason = null;
       report.updatedAt = now;
+      // 합쳤던 중복 신고면 원래 신고의 합침 목록에서 뺀다. 옮겨 둔 공감은 그대로 둔다.
+      if (report.mergedInto) {
+        const target = all.find((item) => item.id === report.mergedInto);
+        if (target?.mergedFrom) target.mergedFrom = target.mergedFrom.filter((id) => id !== report.id);
+        report.mergedInto = null;
+      }
       await saveReports(all);
       return true;
     });
@@ -2796,26 +2892,16 @@ app.patch("/api/staff/reports/:id", async (req, res) => {
       const now = new Date().toISOString();
       const statusFrom = report.status;
       let replied = false;
-      if (report.status !== body.status) addHistory(report, { ...actor, action: "status", from: report.status, to: body.status }, now);
-      if ((report.assignee ?? "") !== assignee) addHistory(report, { ...actor, action: "assignee", from: report.assignee ?? null, to: assignee || null }, now);
+      applyStatus(report, body.status, actor, now);
+      applyAssignee(report, assignee, actor, now);
       if (reporterReply !== undefined && (report.reporterReply ?? "") !== reporterReply) {
         addHistory(report, { ...actor, action: "reply", to: reporterReply ? "작성" : "삭제" }, now);
         report.reporterReply = reporterReply || null;
         report.reporterReplyAt = reporterReply ? now : null;
         replied = Boolean(reporterReply);
       }
-      report.status = body.status;
-      report.assignee = assignee || null;
       report.resolutionNote = resolutionNote || null;
       report.updatedAt = now;
-      if (body.status === "reviewing" && !report.reviewedAt) report.reviewedAt = now;
-      if (body.status === "assigned" && !report.assignedAt) report.assignedAt = now;
-      if (body.status === "scheduled" && !report.scheduledAt) report.scheduledAt = now;
-      if (body.status === "in_progress" && !report.inProgressAt) report.inProgressAt = now;
-      if (body.status === "completed" && !report.completedAt) report.completedAt = now;
-      // 완료를 되돌리면 완료 시각도 지운다. 남겨 두면 다시 완료할 때 옛 시각이 유지되어
-      // 처리 시간·월별 완료 수·만족도 재응답 판단이 틀어진다.
-      if (body.status !== "completed") report.completedAt = null;
       await saveReports(all);
       return { report, all, statusFrom, replied };
     });
@@ -2829,8 +2915,144 @@ app.patch("/api/staff/reports/:id", async (req, res) => {
   }
   summaryCache = null;
   notifyReporter(outcome.report, { status: { from: outcome.statusFrom, to: outcome.report.status }, reply: outcome.replied });
+  notifyMergedReporters(outcome.report, outcome.all, { status: { from: outcome.statusFrom, to: outcome.report.status } });
   if (outcome.statusFrom !== "completed" && outcome.report.status === "completed") notifyMeTooDevices(outcome.report);
   return res.json({ ok: true, data: toStaffReport(outcome.report, outcome.all, loadBlockedReporters()) });
+});
+
+/**
+ * 여러 신고 한 번에 처리 — 고른 신고들의 상태나 담당자를 함께 바꾼다. 보내지 않은 항목은 그대로 둔다.
+ * 공개 보류 중이거나 지워진 신고는 건너뛴다. 교사는 소속 학교 신고만 바꿀 수 있다(단건 처리와 같다).
+ */
+app.post("/api/staff/reports/bulk", async (req, res) => {
+  const school = findSchool(req.query.schoolId);
+  if (!school) return safeError(res, 400, "지원 중인 학교를 선택해주세요.");
+  const session = requireReportManager(req, res, school.id);
+  if (!session) return;
+  const body = req.body || {};
+  const ids: string[] = Array.isArray(body.ids) ? [...new Set<string>(body.ids.filter((id: unknown): id is string => typeof id === "string"))] : [];
+  if (ids.length === 0 || ids.length > 100) return safeError(res, 400, "처리할 신고를 1~100건 골라주세요.");
+  const status: StoredReport["status"] | undefined = typeof body.status === "string" && body.status ? body.status : undefined;
+  if (status !== undefined && !STATUS_VALUES.includes(status)) return safeError(res, 400, "처리 상태가 올바르지 않습니다.");
+  const assignee = typeof body.assignee === "string" ? body.assignee.trim() : undefined;
+  if (assignee !== undefined && assignee.length > 100) return safeError(res, 400, "담당자는 100자까지 적을 수 있습니다.");
+  if (status === undefined && assignee === undefined) return safeError(res, 400, "바꿀 상태나 담당자를 골라주세요.");
+  const actor = historyActor(session);
+  let result: { changed: Array<{ report: StoredReport; statusFrom: string }>; skipped: string[]; all: StoredReport[] };
+  try {
+    result = await withReportsLock(async () => {
+      const all = loadAllReports();
+      const now = new Date().toISOString();
+      const changed: Array<{ report: StoredReport; statusFrom: string }> = [];
+      const skipped: string[] = [];
+      for (const id of ids) {
+        const report = all.find((item) => item.id === id && item.schoolId === school.id && !item.deletedAt);
+        if (!report || report.moderationStatus === "held") { skipped.push(id); continue; }
+        const statusFrom = report.status;
+        const before = report.history?.length ?? 0;
+        if (status !== undefined) applyStatus(report, status, actor, now);
+        if (assignee !== undefined) applyAssignee(report, assignee, actor, now);
+        if ((report.history?.length ?? 0) !== before) report.updatedAt = now;
+        changed.push({ report, statusFrom });
+      }
+      if (changed.length) await saveReports(all);
+      return { changed, skipped, all };
+    });
+  } catch (err) {
+    return safeError(res, 500, "여러 신고를 저장하지 못했습니다.", err);
+  }
+  summaryCache = null;
+  for (const { report, statusFrom } of result.changed) {
+    const change = { status: { from: statusFrom, to: report.status } };
+    notifyReporter(report, change);
+    notifyMergedReporters(report, result.all, change);
+    if (statusFrom !== "completed" && report.status === "completed") notifyMeTooDevices(report);
+  }
+  const what = [status ? `상태 ${STATUS_LABEL_KO[status] ?? status}` : null, assignee !== undefined ? `담당자 ${assignee || "비움"}` : null].filter(Boolean).join(" · ");
+  audit(session, "report.bulk", `${result.changed.length}건`, `${school.schoolName} · ${what}`);
+  return res.json({ ok: true, updated: result.changed.length, skipped: result.skipped });
+});
+
+/**
+ * 중복 신고 합치기 — 같은 문제를 다시 신고한 것을 원래 신고에 합친다.
+ * 중복 신고는 삭제와 같은 방식으로 목록에서 내려가고(관리자가 되살릴 수 있다), 그 신고에 공감한 기기는 원래 신고의 공감에 더한다.
+ * 중복 신고를 한 학생은 "내 신고" 에서 원래 신고의 처리 상황을 이어서 본다. 신고를 내리는 일이라 개인 계정으로만 한다.
+ */
+app.post("/api/staff/reports/:id/merge", async (req, res) => {
+  const session = requireStaff(req, res);
+  if (!session) return;
+  if (!requirePersonalAccount(session, res)) return;
+  const school = findSchool(req.query.schoolId);
+  if (!school) return safeError(res, 400, "지원 중인 학교를 선택해주세요.");
+  const targetId = typeof req.body?.targetId === "string" ? req.body.targetId : "";
+  if (!targetId || targetId === req.params.id) return safeError(res, 400, "합칠 원래 신고를 골라주세요.");
+  let outcome: "ok" | "missing" | "target";
+  try {
+    outcome = await withReportsLock(async () => {
+      const all = loadAllReports();
+      const dup = all.find((item) => item.id === req.params.id && item.schoolId === school.id && !item.deletedAt);
+      if (!dup) return "missing" as const;
+      const target = all.find((item) => item.id === targetId && item.schoolId === school.id && !item.deletedAt && item.moderationStatus !== "held");
+      if (!target) return "target" as const;
+      const now = new Date().toISOString();
+      const actor = historyActor(session);
+      dup.deletedAt = now;
+      dup.deletedBy = deletedByOf(session);
+      dup.deleteReason = `${target.id}에 합침`;
+      dup.mergedInto = target.id;
+      dup.updatedAt = now;
+      addHistory(dup, { ...actor, action: "merge", from: dup.id, to: target.id }, now);
+      // 이 신고에 먼저 합쳐 둔 신고들도 원래 신고를 따라간다.
+      const carried = all.filter((item) => item.mergedInto === dup.id);
+      for (const item of carried) item.mergedInto = target.id;
+      dup.mergedFrom = [];
+      target.meTooHashes = [...new Set([...(target.meTooHashes ?? []), ...(dup.meTooHashes ?? [])])];
+      target.mergedFrom = [...new Set([...(target.mergedFrom ?? []), dup.id, ...carried.map((item) => item.id)])];
+      target.updatedAt = now;
+      addHistory(target, { ...actor, action: "merge", from: dup.id, to: target.id }, now);
+      await saveReports(all);
+      return "ok" as const;
+    });
+  } catch (err) {
+    return safeError(res, 500, "신고를 합치지 못했습니다.", err);
+  }
+  if (outcome === "missing") return safeError(res, 404, "해당 신고를 찾을 수 없습니다.");
+  if (outcome === "target") return safeError(res, 404, "합칠 원래 신고를 찾을 수 없습니다. 공개된 신고에만 합칠 수 있습니다.");
+  summaryCache = null;
+  audit(session, "report.merge", req.params.id, `${school.schoolName} · ${targetId}에 합침`);
+  return res.json({ ok: true });
+});
+
+/** 자주 쓰는 문구 — 운영진·교사가 처리 메모와 학생 답변에 넣어 쓴다. */
+app.get("/api/staff/reply-templates", (req, res) => {
+  const session = sessionOf(req);
+  if (!session) return safeError(res, 401, "운영진 또는 교사 로그인이 필요합니다.");
+  return res.json({ ok: true, data: loadReplyTemplates(), canEdit: session.role !== "teacher" });
+});
+
+/** 자주 쓰는 문구 저장 (운영진). 목록 전체를 받아 바꾼다. */
+app.put("/api/staff/reply-templates", async (req, res) => {
+  const session = requireStaff(req, res);
+  if (!session) return;
+  const list: unknown[] | null = Array.isArray(req.body?.templates) ? req.body.templates : null;
+  if (!list || list.length > MAX_REPLY_TEMPLATES) return safeError(res, 400, `문구는 ${MAX_REPLY_TEMPLATES}개까지 저장할 수 있습니다.`);
+  const clean: ReplyTemplate[] = [];
+  for (const raw of list) {
+    const item = (raw ?? {}) as Partial<ReplyTemplate>;
+    const kind = item.kind === "note" || item.kind === "reply" ? item.kind : null;
+    const text = typeof item.text === "string" ? item.text.trim() : "";
+    if (!kind || !text) continue;
+    if (text.length > 300) return safeError(res, 400, "문구는 300자까지 적을 수 있습니다.");
+    const id = typeof item.id === "string" && /^[a-z0-9-]{1,40}$/i.test(item.id) && !clean.some((other) => other.id === item.id) ? item.id : crypto.randomUUID();
+    clean.push({ id, kind, text });
+  }
+  try {
+    await withDocLock("settings", () => saveNotificationSettings({ ...loadNotificationSettings(), replyTemplates: clean }));
+  } catch (err) {
+    return safeError(res, 500, STORE_SCHEMA_HINT, err);
+  }
+  audit(session, "settings.templates", null, `${clean.length}개`);
+  return res.json({ ok: true, data: clean });
 });
 
 app.get("/api/reports/location-statistics", (req, res) => {
@@ -2884,8 +3106,16 @@ app.post("/api/reports/mine", (req, res) => {
     return res.json({ ok: true, data: [] });
   }
 
-  const mine = loadAllReports().filter((r) => !r.deletedAt && r.schoolId === school.id && ownsReport(r, hashes));
-  return res.json({ ok: true, data: mine.map(toMyReport) });
+  const all = loadAllReports();
+  const mine = all.filter((r) => !r.deletedAt && r.schoolId === school.id && ownsReport(r, hashes));
+  // 운영진이 다른 신고에 합친 내 신고는 원래 신고의 처리 상황을 이어서 보여 준다.
+  const merged = all
+    .filter((r) => r.deletedAt && r.mergedInto && r.schoolId === school.id && ownsReport(r, hashes))
+    .flatMap((r) => {
+      const target = all.find((item) => item.id === r.mergedInto && !item.deletedAt);
+      return target ? [toMergedMyReport(r, target)] : [];
+    });
+  return res.json({ ok: true, data: [...mine.map(toMyReport), ...merged] });
 });
 
 /**
@@ -2905,7 +3135,7 @@ app.post("/api/reports/recover", rateLimit("recover", LIMITS.recover), async (re
   try {
     restored = await withReportsLock(async () => {
       const all = loadAllReports();
-      const report = all.find((r) => r.id === reportId && r.schoolId === school.id && !r.deletedAt);
+      const report = all.find((r) => r.id === reportId && r.schoolId === school.id && (!r.deletedAt || r.mergedInto));
       if (!report || !safeHashEqual(report.recoveryCodeHash, codeHash)) return null;
       report.extraOwnerTokenHashes = [...(report.extraOwnerTokenHashes ?? []), hash].slice(-MAX_EXTRA_OWNERS);
       // updatedAt 은 바꾸지 않는다. 기기 연결은 신고 내용의 변경이 아니다.
@@ -2916,7 +3146,9 @@ app.post("/api/reports/recover", rateLimit("recover", LIMITS.recover), async (re
     return safeError(res, 500, "신고를 불러오지 못했습니다. 잠시 후 다시 시도해주세요.", err);
   }
   if (!restored) return safeError(res, 404, "접수번호나 확인 코드가 맞지 않습니다.");
-  return res.json({ ok: true, ownerToken: token, data: toMyReport(restored) });
+  const mergedTarget = restored.mergedInto ? loadAllReports().find((item) => item.id === restored!.mergedInto && !item.deletedAt) : undefined;
+  if (restored.mergedInto && !mergedTarget) return safeError(res, 404, "접수번호나 확인 코드가 맞지 않습니다.");
+  return res.json({ ok: true, ownerToken: token, data: mergedTarget ? toMergedMyReport(restored, mergedTarget) : toMyReport(restored) });
 });
 
 /** 기기마다 한 번만 셀 수 있도록 해시 목록으로 저장한다. 목록이 끝없이 커지지 않게 상한을 둔다. */

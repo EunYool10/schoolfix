@@ -8,10 +8,12 @@ export interface FeedbackInput {
   status: string;
   completedAt?: string | null;
   feedback?: { at: string } | null;
+  /** 다른 신고에 합쳐진 신고는 원래 신고를 한 학생에게만 묻는다. */
+  mergedInto?: unknown;
 }
 
 export function feedbackPending(report: FeedbackInput): boolean {
-  if (report.status !== "completed") return false;
+  if (report.status !== "completed" || report.mergedInto) return false;
   if (!report.feedback) return true;
   if (!report.completedAt) return false;
   return new Date(report.feedback.at).getTime() < new Date(report.completedAt).getTime();

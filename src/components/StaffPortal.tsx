@@ -1,11 +1,12 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { FormEvent } from "react";
-import { ArchiveRestore, BarChart3, Ban, BellRing, DatabaseBackup, Download, Inbox, KeyRound, Loader2, LogOut, RefreshCw, School as SchoolIcon, ScrollText, Search, ShieldCheck, UserCog } from "lucide-react";
+import { ArchiveRestore, BarChart3, Ban, BellRing, DatabaseBackup, Download, Inbox, KeyRound, Loader2, LogOut, MessageSquareText, RefreshCw, School as SchoolIcon, ScrollText, Search, ShieldCheck, UserCog } from "lucide-react";
 import { RISK_LEVEL_MAP, STATUS_MAP, type SchoolReport, type StaffReport, type StaffSessionInfo } from "../types";
 import { computeSla, slaLabel } from "../utils/sla";
 import { StaffStatsPanel } from "./StaffStatsPanel";
 import { NotificationSettingsPanel } from "./NotificationSettingsPanel";
-import { StaffReportDrawer, StaffReportListHeader, StaffReportRow, type Freshness } from "./StaffReportPanel";
+import { StaffReportDrawer, StaffReportListHeader, StaffReportRow, type Freshness, type ReplyTemplate } from "./StaffReportPanel";
+import { ReplyTemplatesPanel } from "./ReplyTemplatesPanel";
 import { MyPasswordForm, StaffAccountsPanel } from "./StaffAccountsPanel";
 import { StaffBackupPanel } from "./StaffBackupPanel";
 import { StaffDeletedReportsPanel } from "./StaffDeletedReportsPanel";
@@ -60,7 +61,7 @@ interface BlockedDevice {
   createdAt: string;
 }
 
-type Section = "reports" | "stats" | "applications" | "blocked" | "notifications" | "accounts" | "deleted" | "audit" | "backup";
+type Section = "reports" | "stats" | "applications" | "blocked" | "notifications" | "templates" | "accounts" | "deleted" | "audit" | "backup";
 
 /** 신고 관리 위쪽 탭 — statusFilter 값과 같다. "open" 은 공개된 신고 중 아직 처리 완료가 아닌 것 */
 const REPORT_TABS = [
@@ -98,6 +99,12 @@ export function StaffPortal({ schoolId, schoolName, reports, onRefresh }: StaffP
   const knownRef = useRef<Map<string, number> | null>(null);
   /** 오른쪽 상세 패널에 연 신고 */
   const [selectedId, setSelectedId] = useState<string | null>(null);
+  /** 여러 건 처리용으로 고른 신고 */
+  const [checkedIds, setCheckedIds] = useState<Set<string>>(() => new Set());
+  const [bulkStatus, setBulkStatus] = useState("");
+  const [bulkAssignee, setBulkAssignee] = useState("");
+  const [bulkBusy, setBulkBusy] = useState(false);
+  const [templates, setTemplates] = useState<ReplyTemplate[]>([]);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
@@ -313,9 +320,64 @@ export function StaffPortal({ schoolId, schoolName, reports, onRefresh }: StaffP
     }
   }, [authenticated, role]);
 
+  // 자주 쓰는 문구 — 운영진·교사 모두 처리 패널에서 쓴다.
+  useEffect(() => {
+    if (!authenticated) return;
+    fetch("/api/staff/reply-templates").then((res) => res.json()).then((json) => {
+      if (json.ok && Array.isArray(json.data)) setTemplates(json.data);
+    }).catch(() => undefined);
+  }, [authenticated, role]);
+
   const afterChange = async () => {
     await refreshStaffReports();
     onRefresh();
+  };
+
+  /** 고른 신고 중 지금 목록에 보이고 처리할 수 있는 것만 바꾼다. 다른 탭에 숨은 신고가 같이 바뀌지 않게. */
+  const checkedVisible = visibleReports.filter((report) => checkedIds.has(report.id) && report.moderationStatus !== "held");
+  const checkableVisible = visibleReports.filter((report) => report.moderationStatus !== "held");
+  const setChecked = (id: string, checked: boolean) => setCheckedIds((current) => {
+    const next = new Set(current);
+    if (checked) next.add(id); else next.delete(id);
+    return next;
+  });
+
+  const applyBulk = async () => {
+    const ids = checkedVisible.map((report) => report.id);
+    const assignee = bulkAssignee.trim();
+    if (ids.length === 0 || (!bulkStatus && !assignee)) return;
+    setBulkBusy(true); setError(""); setNotice("");
+    try {
+      const res = await fetch(`/api/staff/reports/bulk?schoolId=${encodeURIComponent(schoolId)}`, {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ ids, ...(bulkStatus ? { status: bulkStatus } : {}), ...(assignee ? { assignee } : {}) }),
+      });
+      const json = await res.json();
+      if (!res.ok || !json.ok) throw new Error(json.error || "여러 신고를 저장하지 못했습니다.");
+      const skipped = Array.isArray(json.skipped) ? json.skipped.length : 0;
+      setNotice(`${json.updated}건을 한 번에 바꿨습니다.${skipped ? ` ${skipped}건은 공개 전 검토 중이거나 지워져서 건너뛰었습니다.` : ""}`);
+      setCheckedIds(new Set());
+      setBulkStatus("");
+      setBulkAssignee("");
+      await afterChange();
+    } catch (err) { setError(err instanceof Error ? err.message : "여러 신고를 저장하지 못했습니다."); }
+    finally { setBulkBusy(false); }
+  };
+
+  /** 중복 신고를 원래 신고에 합친다. 합친 뒤에는 원래 신고를 패널에 연다. */
+  const mergeReport = async (report: StaffReport, targetId: string) => {
+    setBusyId(report.id); setError(""); setNotice("");
+    try {
+      const res = await fetch(`/api/staff/reports/${encodeURIComponent(report.id)}/merge?schoolId=${encodeURIComponent(schoolId)}`, {
+        method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ targetId }),
+      });
+      const json = await res.json();
+      if (!res.ok || !json.ok) throw new Error(json.error || "신고를 합치지 못했습니다.");
+      await afterChange();
+      setSelectedId(targetId);
+      setNotice(`${report.id} 신고를 ${targetId}에 합쳤습니다. 관리자는 '삭제된 신고'에서 되살릴 수 있습니다.`);
+    } catch (err) { setError(err instanceof Error ? err.message : "신고를 합치지 못했습니다."); }
+    finally { setBusyId(null); }
   };
 
   const updateApplicationStatus = async (application: SchoolApplication) => {
@@ -536,7 +598,7 @@ export function StaffPortal({ schoolId, schoolName, reports, onRefresh }: StaffP
   const sectionButton = (section: Section, label: string, Icon: typeof Inbox, badge?: number, highlight = false) => {
     const active = activeSection === section;
     return (
-      <button type="button" onClick={() => { setActiveSection(section); if (section === "applications") void refreshApplications(); if (section === "blocked") void refreshBlocked(); }} aria-current={active ? "page" : undefined} className={`flex shrink-0 items-center gap-2.5 whitespace-nowrap rounded-xl px-3 py-2.5 text-[15px] lg:w-full ${active ? "bg-white font-bold text-slate-900 shadow-[0_0_0_1px_var(--color-slate-200)]" : "font-medium text-slate-600 hover:bg-white/70 hover:text-slate-900"}`}>
+      <button type="button" onClick={() => { setActiveSection(section); setError(""); setNotice(""); if (section === "applications") void refreshApplications(); if (section === "blocked") void refreshBlocked(); }} aria-current={active ? "page" : undefined} className={`flex shrink-0 items-center gap-2.5 whitespace-nowrap rounded-xl px-3 py-2.5 text-[15px] lg:w-full ${active ? "bg-white font-bold text-slate-900 shadow-[0_0_0_1px_var(--color-slate-200)]" : "font-medium text-slate-600 hover:bg-white/70 hover:text-slate-900"}`}>
         <Icon className={`h-[18px] w-[18px] shrink-0 ${active ? "text-blue-600" : "text-slate-400"}`} />
         <span className="flex-1 text-left">{label}</span>
         {badge !== undefined && badge > 0 && <span className={`text-xs font-bold tabular-nums ${highlight ? "text-rose-600" : "text-slate-400"}`}>{badge}</span>}
@@ -561,6 +623,7 @@ export function StaffPortal({ schoolId, schoolName, reports, onRefresh }: StaffP
           {role === "staff" && sectionButton("applications", "학교 신청", Inbox, schoolApplications.filter((item) => item.status === "new").length, true)}
           {role === "staff" && sectionButton("blocked", "검토 대상 기기", Ban, blockedDevices.length)}
           {role === "staff" && sectionButton("notifications", "알림", BellRing)}
+          {role === "staff" && sectionButton("templates", "자주 쓰는 문구", MessageSquareText)}
           {isAdmin && sectionButton("accounts", "계정 관리", UserCog)}
           {isAdmin && sectionButton("deleted", "삭제된 신고", ArchiveRestore)}
           {isAdmin && sectionButton("audit", "운영 기록", ScrollText)}
@@ -579,6 +642,9 @@ export function StaffPortal({ schoolId, schoolName, reports, onRefresh }: StaffP
 
       {role === "staff" && activeSection === "notifications" && <SectionTitle title="알림" />}
       {role === "staff" && activeSection === "notifications" && <NotificationSettingsPanel schoolId={schoolId} schoolName={schoolName} />}
+
+      {role === "staff" && activeSection === "templates" && <SectionTitle title="자주 쓰는 문구" />}
+      {role === "staff" && activeSection === "templates" && <ReplyTemplatesPanel templates={templates} onSaved={setTemplates} />}
 
       {isAdmin && activeSection === "accounts" && <StaffAccountsPanel onRolesChanged={() => { fetch("/api/staff/session").then((res) => res.json()).then((json) => { applySession(json); }).catch(() => undefined); }} />}
 
@@ -677,13 +743,34 @@ export function StaffPortal({ schoolId, schoolName, reports, onRefresh }: StaffP
 
       {displayedReports.length === 0 ? <p className="rounded-2xl border border-slate-200 bg-white p-10 text-center text-slate-500">접수된 신고가 없습니다.</p> : visibleReports.length === 0 ? <p className="rounded-2xl border border-slate-200 bg-white p-10 text-center text-slate-500">{statusFilter === "open" && !search && riskFilter === "all" ? "처리할 신고가 없습니다. 모두 처리했어요." : "조건에 맞는 신고가 없습니다."}</p> : (
         <div className="overflow-hidden rounded-2xl border border-slate-200 bg-white">
-          <StaffReportListHeader />
+          <StaffReportListHeader
+            allChecked={checkableVisible.length > 0 && checkedVisible.length === checkableVisible.length}
+            someChecked={checkedVisible.length > 0}
+            onCheckAll={(checked) => setCheckedIds((current) => {
+              const next = new Set(current);
+              for (const report of checkableVisible) { if (checked) next.add(report.id); else next.delete(report.id); }
+              return next;
+            })}
+          />
           <ul className="divide-y divide-slate-100">
-            {visibleReports.map((report) => <StaffReportRow key={report.id} report={report} fresh={fresh.get(report.id)} selected={report.id === selectedId} onOpen={() => openReport(report.id)} />)}
+            {visibleReports.map((report) => <StaffReportRow key={report.id} report={report} fresh={fresh.get(report.id)} selected={report.id === selectedId} onOpen={() => openReport(report.id)} checked={checkedIds.has(report.id)} onCheck={(checked) => setChecked(report.id, checked)} />)}
           </ul>
         </div>
       )}
       <p className="text-xs text-slate-500">{visibleReports.length}건 · 처리 기한은 접수부터 긴급 1일 · 높음 3일 · 중간 7일 · 낮음 14일</p>
+
+      {checkedVisible.length > 0 && (
+        <div role="region" aria-label="여러 건 한 번에 처리" className="sticky bottom-24 z-10 flex flex-wrap items-center gap-2 rounded-2xl border border-blue-200 bg-white p-3 shadow-[0_8px_24px_rgba(15,23,42,0.12)] md:bottom-4">
+          <strong className="px-1 text-sm text-slate-900">{checkedVisible.length}건 선택</strong>
+          <select value={bulkStatus} onChange={(event) => setBulkStatus(event.target.value)} aria-label="바꿀 처리 상태" className="h-10 min-w-0 flex-1 px-3 text-sm sm:flex-none">
+            <option value="">상태는 그대로</option>
+            {Object.entries(STATUS_MAP).map(([key, value]) => <option key={key} value={key}>상태: {value.label}</option>)}
+          </select>
+          <input value={bulkAssignee} onChange={(event) => setBulkAssignee(event.target.value)} maxLength={100} placeholder="담당자 (비우면 그대로)" aria-label="바꿀 담당자" className="h-10 min-w-0 flex-1 px-3 text-sm" />
+          <button type="button" onClick={() => void applyBulk()} disabled={bulkBusy || (!bulkStatus && !bulkAssignee.trim())} className="inline-flex h-10 items-center gap-1.5 rounded-xl bg-blue-600 px-4 text-sm font-bold text-white hover:bg-blue-700 disabled:opacity-50">{bulkBusy && <Loader2 className="h-4 w-4 animate-spin" />}한 번에 바꾸기</button>
+          <button type="button" onClick={() => setCheckedIds(new Set())} className="h-10 rounded-xl px-3 text-sm font-semibold text-slate-500 hover:text-slate-800">선택 해제</button>
+        </div>
+      )}
 
       {selectedReport && (
         <StaffReportDrawer
@@ -703,6 +790,9 @@ export function StaffPortal({ schoolId, schoolName, reports, onRefresh }: StaffP
           onSpam={() => void markSpam(selectedReport)}
           onDelete={(event) => void deleteReport(event, selectedReport)}
           onPrint={() => printWorkOrder(selectedReport)}
+          templates={templates}
+          mergeCandidates={displayedReports}
+          onMerge={(targetId) => void mergeReport(selectedReport, targetId)}
         />
       )}
       </>}
