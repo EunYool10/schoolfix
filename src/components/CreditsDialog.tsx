@@ -1,17 +1,33 @@
 import { useEffect, useRef } from "react";
-import { X } from "lucide-react";
+import { Blocks, Bug, Hammer, Lightbulb, X, type LucideIcon } from "lucide-react";
 
 interface Props {
   onClose: () => void;
 }
 
-// 하단 "제작한 사람들" 창. LEAD는 크게, CREDITS는 그 아래 한 줄에 나란히 보여 준다.
-const LEAD = { role: "제작", names: ["은율"] };
-const CREDITS: { role: string; names: string[] }[] = [
-  { role: "아이디어", names: ["진"] },
-  { role: "QA", names: ["호승", "우찬"] },
-  { role: "기초틀", names: ["클로드"] },
+interface Person {
+  name: string;
+  role: string;
+  work: string; // 맡은 일 한 줄
+  icon: LucideIcon; // 역할 아이콘
+  tile: string; // 아이콘 칸 색
+  label: string; // 역할 글자 색
+}
+
+// 하단 "제작한 사람들" 창. LEAD는 위쪽 강조 칸, PEOPLE은 그 아래 한 사람씩 한 줄. 왼쪽 칸은 역할 아이콘.
+const LEAD: Person = { name: "은율", role: "제작", work: "기획 · 디자인 · 개발", icon: Hammer, tile: "bg-blue-600 text-white", label: "text-blue-700" };
+const PEOPLE: Person[] = [
+  { name: "진", role: "아이디어", work: "서비스 아이디어 제안", icon: Lightbulb, tile: "bg-amber-100 text-amber-700", label: "text-amber-700" },
+  { name: "호승", role: "QA", work: "직접 써 보며 오류 찾기", icon: Bug, tile: "bg-emerald-100 text-emerald-700", label: "text-emerald-700" },
+  { name: "우찬", role: "QA", work: "직접 써 보며 오류 찾기", icon: Bug, tile: "bg-emerald-100 text-emerald-700", label: "text-emerald-700" },
+  { name: "클로드", role: "기초틀", work: "처음 코드 뼈대", icon: Blocks, tile: "bg-violet-100 text-violet-700", label: "text-violet-700" },
 ];
+
+function RoleIcon({ person, size }: { person: Person; size: "lg" | "md" }) {
+  const Icon = person.icon;
+  const box = size === "lg" ? "h-14 w-14 rounded-2xl" : "h-11 w-11 rounded-xl";
+  return <span aria-hidden="true" className={`grid shrink-0 place-items-center ${box} ${person.tile}`}><Icon className={size === "lg" ? "h-7 w-7" : "h-5 w-5"} strokeWidth={2} /></span>;
+}
 
 export function CreditsDialog({ onClose }: Props) {
   const closeRef = useRef<HTMLButtonElement | null>(null);
@@ -29,26 +45,41 @@ export function CreditsDialog({ onClose }: Props) {
 
   return (
     <div className="fixed inset-0 z-[80] flex items-end justify-center bg-slate-900/50 p-0 sm:items-center sm:p-4" onMouseDown={(event) => { if (event.target === event.currentTarget) onClose(); }}>
-      <section role="dialog" aria-modal="true" aria-labelledby="credits-title" className="relative w-full max-w-md overflow-hidden rounded-t-3xl bg-white px-6 pb-9 pt-10 text-center shadow-2xl sm:rounded-3xl">
-        <button ref={closeRef} type="button" aria-label="닫기" onClick={onClose} className="absolute right-4 top-4 rounded-xl p-2 text-slate-400 hover:bg-slate-100 hover:text-slate-600"><X className="h-5 w-5" /></button>
-        <p className="font-hand text-xl leading-none text-blue-600">SchoolFix</p>
-        <h2 id="credits-title" className="mt-2 font-display text-2xl text-slate-900">제작한 사람들</h2>
+      <section role="dialog" aria-modal="true" aria-labelledby="credits-title" className="flex max-h-[90vh] w-full max-w-md flex-col overflow-hidden rounded-t-3xl bg-white shadow-2xl sm:rounded-3xl">
+        <header className="flex items-center gap-3.5 px-6 pb-4 pt-6">
+          <img src="/favicon.svg" alt="" width={44} height={44} className="h-11 w-11 shrink-0 rounded-xl border border-slate-200" />
+          <div className="min-w-0 flex-1">
+            <p className="font-hand text-lg leading-none text-blue-600">SchoolFix</p>
+            <h2 id="credits-title" className="mt-1 font-display text-2xl text-slate-900">제작한 사람들</h2>
+          </div>
+          <button ref={closeRef} type="button" aria-label="닫기" onClick={onClose} className="-mr-2 self-start rounded-xl p-2 text-slate-400 hover:bg-slate-100 hover:text-slate-600"><X className="h-5 w-5" /></button>
+        </header>
 
-        <dl className="mt-8">
-          <dt className="text-[13px] font-semibold text-blue-600">{LEAD.role}</dt>
-          <dd className="mt-1.5 font-display text-4xl text-slate-900">{LEAD.names.join(", ")}</dd>
-        </dl>
-
-        <dl className="mx-auto mt-8 grid max-w-sm grid-cols-3 border-t border-slate-100 pt-7">
-          {CREDITS.map((credit) => (
-            <div key={credit.role} className="px-1">
-              <dt className="text-[13px] font-semibold text-blue-600">{credit.role}</dt>
-              {credit.names.map((name) => (
-                <dd key={name} className="mt-1.5 font-display text-xl leading-tight text-slate-900">{name}</dd>
-              ))}
+        <div className="overflow-y-auto px-6 pb-6">
+          <div className="flex items-center gap-4 rounded-2xl bg-blue-50 px-4 py-4">
+            <RoleIcon person={LEAD} size="lg" />
+            <div className="min-w-0">
+              <p className={`text-[13px] font-semibold ${LEAD.label}`}>{LEAD.role}</p>
+              <p className="font-display text-2xl leading-tight text-slate-900">{LEAD.name}</p>
+              <p className="mt-0.5 text-sm text-slate-600">{LEAD.work}</p>
             </div>
-          ))}
-        </dl>
+          </div>
+
+          <ul className="mt-2 divide-y divide-slate-100">
+            {PEOPLE.map((person) => (
+              <li key={person.name} className="flex items-center gap-4 px-1 py-3.5">
+                <RoleIcon person={person} size="md" />
+                <div className="min-w-0 flex-1 break-keep">
+                  <p className="flex flex-wrap items-baseline gap-x-2">
+                    <span className="text-[15px] font-bold text-slate-900">{person.name}</span>
+                    <span className={`text-[13px] font-semibold ${person.label}`}>{person.role}</span>
+                  </p>
+                  <p className="mt-0.5 text-sm text-slate-500">{person.work}</p>
+                </div>
+              </li>
+            ))}
+          </ul>
+        </div>
       </section>
     </div>
   );
