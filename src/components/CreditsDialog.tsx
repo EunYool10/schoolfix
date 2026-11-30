@@ -1,5 +1,5 @@
 import { useEffect, useRef } from "react";
-import { X } from "lucide-react";
+import { Blocks, Bug, Hammer, Lightbulb, X, type LucideIcon } from "lucide-react";
 
 interface Props {
   onClose: () => void;
@@ -9,22 +9,24 @@ interface Person {
   name: string;
   role: string;
   work: string; // 맡은 일 한 줄
-  avatar: string; // 이니셜 동그라미 색
+  icon: LucideIcon; // 역할 아이콘
+  tile: string; // 아이콘 칸 색
   label: string; // 역할 글자 색
 }
 
-// 하단 "제작한 사람들" 창. LEAD는 위쪽 강조 칸, PEOPLE은 그 아래 한 사람씩 한 줄.
-const LEAD: Person = { name: "은율", role: "제작", work: "기획 · 디자인 · 개발", avatar: "bg-blue-600 text-white", label: "text-blue-700" };
+// 하단 "제작한 사람들" 창. LEAD는 위쪽 강조 칸, PEOPLE은 그 아래 한 사람씩 한 줄. 왼쪽 칸은 역할 아이콘.
+const LEAD: Person = { name: "은율", role: "제작", work: "기획 · 디자인 · 개발", icon: Hammer, tile: "bg-blue-600 text-white", label: "text-blue-700" };
 const PEOPLE: Person[] = [
-  { name: "진", role: "아이디어", work: "서비스 아이디어 제안", avatar: "bg-amber-100 text-amber-800", label: "text-amber-700" },
-  { name: "호승", role: "QA", work: "직접 써 보며 오류 찾기", avatar: "bg-emerald-100 text-emerald-800", label: "text-emerald-700" },
-  { name: "우찬", role: "QA", work: "직접 써 보며 오류 찾기", avatar: "bg-emerald-100 text-emerald-800", label: "text-emerald-700" },
-  { name: "클로드", role: "기초틀", work: "처음 코드 뼈대", avatar: "bg-violet-100 text-violet-800", label: "text-violet-700" },
+  { name: "진", role: "아이디어", work: "서비스 아이디어 제안", icon: Lightbulb, tile: "bg-amber-100 text-amber-700", label: "text-amber-700" },
+  { name: "호승", role: "QA", work: "직접 써 보며 오류 찾기", icon: Bug, tile: "bg-emerald-100 text-emerald-700", label: "text-emerald-700" },
+  { name: "우찬", role: "QA", work: "직접 써 보며 오류 찾기", icon: Bug, tile: "bg-emerald-100 text-emerald-700", label: "text-emerald-700" },
+  { name: "클로드", role: "기초틀", work: "처음 코드 뼈대", icon: Blocks, tile: "bg-violet-100 text-violet-700", label: "text-violet-700" },
 ];
 
-function Avatar({ person, size }: { person: Person; size: "lg" | "md" }) {
-  const box = size === "lg" ? "h-14 w-14 text-2xl" : "h-11 w-11 text-lg";
-  return <span aria-hidden="true" className={`grid shrink-0 place-items-center rounded-full font-display ${box} ${person.avatar}`}>{person.name.slice(0, 1)}</span>;
+function RoleIcon({ person, size }: { person: Person; size: "lg" | "md" }) {
+  const Icon = person.icon;
+  const box = size === "lg" ? "h-14 w-14 rounded-2xl" : "h-11 w-11 rounded-xl";
+  return <span aria-hidden="true" className={`grid shrink-0 place-items-center ${box} ${person.tile}`}><Icon className={size === "lg" ? "h-7 w-7" : "h-5 w-5"} strokeWidth={2} /></span>;
 }
 
 export function CreditsDialog({ onClose }: Props) {
@@ -55,7 +57,7 @@ export function CreditsDialog({ onClose }: Props) {
 
         <div className="overflow-y-auto px-6 pb-6">
           <div className="flex items-center gap-4 rounded-2xl bg-blue-50 px-4 py-4">
-            <Avatar person={LEAD} size="lg" />
+            <RoleIcon person={LEAD} size="lg" />
             <div className="min-w-0">
               <p className={`text-[13px] font-semibold ${LEAD.label}`}>{LEAD.role}</p>
               <p className="font-display text-2xl leading-tight text-slate-900">{LEAD.name}</p>
@@ -66,7 +68,7 @@ export function CreditsDialog({ onClose }: Props) {
           <ul className="mt-2 divide-y divide-slate-100">
             {PEOPLE.map((person) => (
               <li key={person.name} className="flex items-center gap-4 px-1 py-3.5">
-                <Avatar person={person} size="md" />
+                <RoleIcon person={person} size="md" />
                 <div className="min-w-0 flex-1 break-keep">
                   <p className="flex flex-wrap items-baseline gap-x-2">
                     <span className="text-[15px] font-bold text-slate-900">{person.name}</span>
