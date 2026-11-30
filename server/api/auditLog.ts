@@ -10,9 +10,9 @@ export type AuditAction =
   | "login"
   | "account.create" | "account.update" | "account.disable" | "account.enable" | "account.password_reset" | "account.delete" | "account.password_change"
   | "owner.designate" | "owner.transfer" | "owner.reset"
-  | "report.delete" | "report.spam" | "report.reject" | "report.approve" | "report.restore" | "report.purge"
+  | "report.delete" | "report.spam" | "report.reject" | "report.approve" | "report.restore" | "report.purge" | "report.merge" | "report.bulk"
   | "backup.create" | "backup.auto" | "backup.download" | "backup.restore"
-  | "school.register" | "school.stop" | "device.unblock" | "settings.notifications";
+  | "school.register" | "school.stop" | "device.unblock" | "settings.notifications" | "settings.templates";
 
 export const AUDIT_LABEL: Record<AuditAction, string> = {
   login: "로그인",
@@ -32,6 +32,8 @@ export const AUDIT_LABEL: Record<AuditAction, string> = {
   "report.approve": "검토 대기 신고 공개",
   "report.restore": "삭제한 신고 되살림",
   "report.purge": "신고 영구 삭제",
+  "report.merge": "중복 신고 합침",
+  "report.bulk": "여러 신고 한 번에 처리",
   "backup.create": "백업 만듦",
   "backup.auto": "자동 백업",
   "backup.download": "백업 내려받음",
@@ -40,6 +42,7 @@ export const AUDIT_LABEL: Record<AuditAction, string> = {
   "school.stop": "학교 지원 중지",
   "device.unblock": "검토 대상 기기 해제",
   "settings.notifications": "알림 설정 변경",
+  "settings.templates": "자주 쓰는 문구 변경",
 };
 
 export type AuditCategory = "login" | "account" | "report" | "backup" | "etc";
