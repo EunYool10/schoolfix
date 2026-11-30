@@ -15,6 +15,8 @@ interface ReportDetailModalProps {
   onClose: () => void;
   /** 공감·만족도 응답으로 신고가 바뀌었을 때 */
   onReportUpdated?: (report: SchoolReport) => void;
+  /** 다른 신고 열기 (합쳐진 신고의 원래 신고) */
+  onOpenReport?: (id: string) => void;
 }
 
 /**
@@ -30,6 +32,7 @@ export function ReportDetailModal({
   isOpen,
   onClose,
   onReportUpdated,
+  onOpenReport,
 }: ReportDetailModalProps) {
   const [isLightboxOpen, setIsLightboxOpen] = useState(false);
 
@@ -100,6 +103,12 @@ export function ReportDetailModal({
 
           {/* 본문 */}
           <div className="min-h-0 flex-1 space-y-6 overflow-y-auto px-5 py-5 sm:px-6">
+            {report.mergedInto && (
+              <p className="rounded-xl border border-blue-200 bg-blue-50 px-4 py-3 text-sm leading-relaxed text-blue-900">
+                같은 문제를 먼저 신고한 <strong>{report.mergedInto.title || report.mergedInto.id}</strong>와 합쳐졌어요. 아래 처리 상황은 그 신고를 따라가요.
+                {onOpenReport && <button type="button" onClick={() => onOpenReport(report.mergedInto!.id)} className="ml-1.5 font-bold text-blue-700 underline underline-offset-2">그 신고 보기</button>}
+              </p>
+            )}
             <dl className="grid grid-cols-[5rem_minmax(0,1fr)] gap-x-3 gap-y-2 text-sm">
               <InfoCell label="학교" value={report.schoolName || ""} />
               <InfoCell label="장소" value={[report.locationType || report.location, detailedLocation].filter(Boolean).join(" · ") || "직접 확인 필요"} />

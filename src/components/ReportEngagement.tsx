@@ -52,7 +52,7 @@ export function ReportEngagement({ report, schoolId, onReportUpdated }: Props) {
           {report.feedback.resolved ? "👍 해결됐다고 응답했어요. 알려주셔서 고마워요." : "다시 확인해 달라고 응답했어요. 담당자가 다시 살펴봅니다."}
         </p>
       )}
-      {report.isMine && <FollowupBox report={report} schoolId={schoolId} onReportUpdated={onReportUpdated} />}
+      {report.isMine && !report.mergedInto && <FollowupBox report={report} schoolId={schoolId} onReportUpdated={onReportUpdated} />}
       {!report.isMine && report.status === "completed" && loadMeTooIds().has(report.id) && (
         <VerifyBox report={report} schoolId={schoolId} onReportUpdated={onReportUpdated} onReopened={() => setReopened(true)} />
       )}

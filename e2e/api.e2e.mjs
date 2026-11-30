@@ -262,11 +262,56 @@ async function mainScenarios(server, storage) {
   check("추가 설명 사진: 로그인 안 하면 못 봄", (await fetch(server.base + fPhoto)).status === 404);
   check("공개 신고에는 추가 설명이 안 나옴", !JSON.stringify((await call("GET", `/api/reports/${ctx.r2}?schoolId=${SCHOOL}`)).json).includes("아직 물이 새고"));
 
+  section("중복 합치기 · 여러 건 처리 · 자주 쓰는 문구");
+  const origin = await call("POST", "/api/reports", report({ description: "본관 1층 정수기에서 물이 안 나와요." }));
+  const extra = await call("POST", "/api/reports", report({ description: "본관 2층 정수기 물이 미지근해요." }));
+  const dup = await call("POST", "/api/reports", report({ description: "1층 정수기 고장났어요. 물이 안 나와요." }));
+  const [originId, extraId, dupId] = [origin.json.data.id, extra.json.data.id, dup.json.data.id];
+  const dupOwner = dup.json.ownerToken;
+  check("합치기용 신고 3건", Boolean(originId && extraId && dupId));
+  await call("POST", `/api/reports/${dupId}/me-too`, { schoolId: SCHOOL, deviceToken: "c".repeat(64) });
+  check("공용 계정은 합치기 불가", (await call("POST", `/api/staff/reports/${dupId}/merge?schoolId=${SCHOOL}`, { targetId: originId }, ctx.master)).status === 403);
+  check("교사는 합치기 불가", (await call("POST", `/api/staff/reports/${dupId}/merge?schoolId=${SCHOOL}`, { targetId: originId }, ctx.kim)).status === 401);
+  check("자기 자신에게는 합치기 불가", (await call("POST", `/api/staff/reports/${dupId}/merge?schoolId=${SCHOOL}`, { targetId: dupId }, ctx.ops)).status === 400);
+  const merge = await call("POST", `/api/staff/reports/${dupId}/merge?schoolId=${SCHOOL}`, { targetId: originId }, ctx.ops);
+  check("개인 계정으로 중복 신고 합치기", merge.status === 200, JSON.stringify(merge.json));
+  const originPublic = (await call("GET", `/api/reports/${originId}?schoolId=${SCHOOL}`)).json.data;
+  check("원래 신고 공감 수 = 중복 신고 1 + 그 신고의 공감 1", originPublic.meTooCount === 2, JSON.stringify(originPublic.meTooCount));
+  check("합친 신고는 공개 목록에서 빠짐", !(await call("GET", `/api/reports?schoolId=${SCHOOL}`)).json.data.some((r) => r.id === dupId));
+  check("이미 합친 신고는 다시 합칠 수 없음", (await call("POST", `/api/staff/reports/${dupId}/merge?schoolId=${SCHOOL}`, { targetId: extraId }, ctx.ops)).status === 404);
+  let dupMine = (await call("POST", "/api/reports/mine", { schoolId: SCHOOL, tokens: [dupOwner] })).json.data;
+  check("합쳐진 내 신고는 원래 신고를 가리킴", dupMine.length === 1 && dupMine[0].id === dupId && dupMine[0].mergedInto?.id === originId, JSON.stringify(dupMine).slice(0, 300));
+
+  const bulk = await call("POST", `/api/staff/reports/bulk?schoolId=${SCHOOL}`, { ids: [originId, extraId, dupId], status: "assigned", assignee: "행정실" }, ctx.kim);
+  check("교사도 여러 건 한 번에 처리 (지운 신고는 건너뜀)", bulk.status === 200 && bulk.json.updated === 2 && bulk.json.skipped?.includes(dupId), JSON.stringify(bulk.json));
+  const staffAfter = (await call("GET", `/api/staff/reports?schoolId=${SCHOOL}`, undefined, ctx.ops)).json.data;
+  const originStaff = staffAfter.find((r) => r.id === originId);
+  check("여러 건 처리 결과가 저장되고 이력에 이름이 남음", originStaff?.status === "assigned" && originStaff?.assignee === "행정실" && originStaff.history.some((h) => h.action === "status" && h.actorName === "kim.t 님") && originStaff.history.some((h) => h.action === "merge"), JSON.stringify(originStaff?.history));
+  check("담당자만 바꾸면 상태는 그대로", (await call("POST", `/api/staff/reports/bulk?schoolId=${SCHOOL}`, { ids: [extraId], assignee: "시설팀" }, ctx.ops)).json.updated === 1 && (await call("GET", `/api/reports/${extraId}?schoolId=${SCHOOL}`)).json.data.status === "assigned");
+  check("바꿀 것이 없으면 400", (await call("POST", `/api/staff/reports/bulk?schoolId=${SCHOOL}`, { ids: [originId] }, ctx.ops)).status === 400);
+  check("다른 학교 교사는 여러 건 처리 불가", (await call("POST", `/api/staff/reports/bulk?schoolId=${SCHOOL}`, { ids: [originId], status: "pending" }, ctx.lee)).status === 401);
+  dupMine = (await call("POST", "/api/reports/mine", { schoolId: SCHOOL, tokens: [dupOwner] })).json.data;
+  check("합쳐진 내 신고의 상태도 원래 신고를 따라감", dupMine[0]?.status === "assigned" && dupMine[0]?.assignee === "행정실");
+
+  const tpl = await call("GET", "/api/staff/reply-templates", undefined, ctx.kim);
+  check("교사도 기본 문구를 받음 (수정 권한 없음)", tpl.status === 200 && tpl.json.data.length > 0 && tpl.json.canEdit === false);
+  check("학생은 문구를 못 받음", (await call("GET", "/api/staff/reply-templates")).status === 401);
+  check("교사는 문구 저장 불가", (await call("PUT", "/api/staff/reply-templates", { templates: [] }, ctx.kim)).status === 401);
+  const savedTpl = await call("PUT", "/api/staff/reply-templates", { templates: [{ kind: "note", text: "  업체 점검 예정  " }, { kind: "bad", text: "x" }, { kind: "reply", text: "" }] }, ctx.ops);
+  check("문구 저장 (빈 문구·잘못된 종류는 버림)", savedTpl.status === 200 && savedTpl.json.data.length === 1 && savedTpl.json.data[0].text === "업체 점검 예정", JSON.stringify(savedTpl.json));
+  check("저장한 문구가 다시 나옴", (await call("GET", "/api/staff/reply-templates", undefined, ctx.ops)).json.data[0]?.text === "업체 점검 예정");
+  check("알림 설정을 바꿔도 문구는 남음", (await call("PATCH", "/api/staff/notifications", { monthly: true }, ctx.ops)).status === 200 && (await call("GET", "/api/staff/reply-templates", undefined, ctx.ops)).json.data.length === 1);
+
+  check("합친 신고 되살리기", (await call("POST", `/api/staff/reports/${dupId}/restore?schoolId=${SCHOOL}`, undefined, ctx.adm2)).status === 200);
+  check("되살리면 합침 수만 빠지고 옮긴 공감은 남음", (await call("GET", `/api/reports/${originId}?schoolId=${SCHOOL}`)).json.data.meTooCount === 1);
+  dupMine = (await call("POST", "/api/reports/mine", { schoolId: SCHOOL, tokens: [dupOwner] })).json.data;
+  check("되살린 신고는 다시 보통 내 신고", dupMine.length === 1 && dupMine[0].id === dupId && !dupMine[0].mergedInto);
+
   section("운영 기록");
   await sleep(300);
   const audit = await call("GET", "/api/staff/audit?limit=500", undefined, ctx.boss);
   const actions = new Set((audit.json.data ?? []).map((entry) => entry.action));
-  for (const action of ["login", "account.create", "owner.designate", "report.approve", "report.delete", "report.restore", "report.purge", "report.spam"]) {
+  for (const action of ["login", "account.create", "owner.designate", "report.approve", "report.delete", "report.restore", "report.purge", "report.spam", "report.merge", "report.bulk", "settings.templates"]) {
     check(`운영 기록: ${action}`, actions.has(action));
   }
   const deleteEntry = (audit.json.data ?? []).find((entry) => entry.action === "report.delete" && entry.target === ctx.r1);

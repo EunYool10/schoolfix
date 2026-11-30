@@ -21,6 +21,8 @@ const ACTION_LABEL: Record<string, string> = {
   "report.approve": "검토 대기 신고 공개",
   "report.restore": "삭제한 신고 되살림",
   "report.purge": "신고 영구 삭제",
+  "report.merge": "중복 신고 합침",
+  "report.bulk": "여러 신고 한 번에 처리",
   "backup.create": "백업 만듦",
   "backup.auto": "자동 백업",
   "backup.download": "백업 내려받음",
@@ -29,6 +31,7 @@ const ACTION_LABEL: Record<string, string> = {
   "school.stop": "학교 지원 중지",
   "device.unblock": "검토 대상 기기 해제",
   "settings.notifications": "알림 설정 변경",
+  "settings.templates": "자주 쓰는 문구 변경",
 };
 const ROLE_LABEL: Record<string, string> = { owner: "총괄", admin: "관리자", staff: "운영진", teacher: "교사" };
 const CATEGORIES: Array<[string, string]> = [["all", "전체"], ["report", "신고 삭제·복구"], ["account", "계정·총괄"], ["backup", "백업"], ["login", "로그인"], ["etc", "기타"]];

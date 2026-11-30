@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import type { FormEvent } from "react";
-import { Ban, Check, ChevronDown, ChevronUp, Clock, HandHeart, History, MessageSquarePlus, Printer, Save, ShieldAlert, Trash2, Volume2, X } from "lucide-react";
+import { Ban, Check, ChevronDown, ChevronUp, Clock, Combine, HandHeart, History, MessageSquarePlus, Printer, Save, ShieldAlert, Trash2, Volume2, X } from "lucide-react";
 import { RISK_LEVEL_MAP, STATUS_MAP, type ReportHistoryEntry, type StaffReport } from "../types";
 import { computeSla, slaLabel, type SlaState } from "../utils/sla";
 import { formatNoise } from "../utils/noise";
@@ -41,6 +41,7 @@ function describeHistory(entry: ReportHistoryEntry): string {
     case "restore": return "삭제한 신고 되살림";
     case "followup": return entry.to ?? "추가 설명";
     case "verify": return entry.to ?? "공감 학생 확인";
+    case "merge": return `중복 신고 합침 — ${entry.from ?? "-"} → ${entry.to ?? "-"}`;
     default: return entry.action;
   }
 }
@@ -59,11 +60,33 @@ function slaTone(sla: SlaState) {
 
 const shortDate = (iso: string) => new Date(iso).toLocaleString("ko-KR", { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" });
 
-/** 목록 위 열 이름 (넓은 화면에서만) */
-export function StaffReportListHeader() {
+/** 자주 쓰는 문구 — note: 처리 메모(공개), reply: 신고한 학생에게만 보이는 답변 */
+export interface ReplyTemplate {
+  id: string;
+  kind: "note" | "reply";
+  text: string;
+}
+
+const COLUMNS = "md:grid-cols-[4.5rem_minmax(0,1fr)_6.5rem_7rem_9rem]";
+
+interface HeaderProps {
+  /** 보이는 신고 중 고를 수 있는 것이 모두 골라졌는지 / 일부만 골라졌는지 */
+  allChecked: boolean;
+  someChecked: boolean;
+  onCheckAll: (checked: boolean) => void;
+}
+
+/** 목록 위 열 이름과 "모두 고르기" */
+export function StaffReportListHeader({ allChecked, someChecked, onCheckAll }: HeaderProps) {
   return (
-    <div className="hidden border-b border-slate-200 bg-slate-50 px-4 py-2.5 text-xs font-semibold text-slate-500 md:grid md:grid-cols-[4.5rem_minmax(0,1fr)_6.5rem_7rem_9rem] md:gap-x-4">
-      <span>위험도</span><span>신고</span><span>상태</span><span>처리 기한</span><span>담당자</span>
+    <div className="flex items-center border-b border-slate-200 bg-slate-50 text-xs font-semibold text-slate-500">
+      <label className="flex w-11 shrink-0 cursor-pointer items-center justify-center self-stretch pl-1" title="보이는 신고 모두 고르기">
+        <input type="checkbox" checked={allChecked} ref={(el) => { if (el) el.indeterminate = someChecked && !allChecked; }} onChange={(event) => onCheckAll(event.target.checked)} aria-label="보이는 신고 모두 고르기" className="h-4 w-4 accent-blue-600" />
+      </label>
+      <div className={`grid flex-1 grid-cols-1 gap-x-4 py-2.5 pr-4 ${COLUMNS}`}>
+        <span className="md:hidden">보이는 신고 모두 고르기</span>
+        <span className="hidden md:block">위험도</span><span className="hidden md:block">신고</span><span className="hidden md:block">상태</span><span className="hidden md:block">처리 기한</span><span className="hidden md:block">담당자</span>
+      </div>
     </div>
   );
 }
@@ -73,9 +96,12 @@ interface RowProps {
   fresh?: Freshness;
   selected: boolean;
   onOpen: () => void;
+  /** 여러 건 처리용 체크 상태 */
+  checked: boolean;
+  onCheck: (checked: boolean) => void;
 }
 
-export function StaffReportRow({ report, fresh, selected, onOpen }: RowProps) {
+export function StaffReportRow({ report, fresh, selected, onOpen, checked, onCheck }: RowProps) {
   const sla = computeSla(report);
   const held = report.moderationStatus === "held";
   const status = STATUS_MAP[report.status];
@@ -84,14 +110,17 @@ export function StaffReportRow({ report, fresh, selected, onOpen }: RowProps) {
   const slaText = held ? <span className="text-amber-700">공개 전 검토</span> : <span className={slaTone(sla)}>{slaLabel(sla)}</span>;
   const followups = report.followups?.length ?? 0;
   return (
-    <li>
+    <li className={`relative flex ${selected ? "bg-blue-50" : checked ? "bg-blue-50/50" : "hover:bg-slate-50"}`}>
+      <span aria-hidden="true" className={`absolute inset-y-0 left-0 w-1 ${held ? "bg-amber-400" : report.riskLevel ? RISK_BAR[report.riskLevel] : "bg-slate-200"}`} />
+      <label className={`flex w-11 shrink-0 items-center justify-center pl-1 ${held ? "cursor-not-allowed opacity-40" : "cursor-pointer"}`} title={held ? "공개 전 검토 중인 신고는 하나씩 처리해요" : "여러 건 처리에 고르기"}>
+        <input type="checkbox" checked={checked} disabled={held} onChange={(event) => onCheck(event.target.checked)} aria-label={`${report.title || report.id} 고르기`} className="h-4 w-4 accent-blue-600" />
+      </label>
       <button
         type="button"
         onClick={onOpen}
         aria-current={selected ? "true" : undefined}
-        className={`relative grid w-full grid-cols-[minmax(0,1fr)_auto] items-center gap-x-4 px-4 py-3.5 text-left md:grid-cols-[4.5rem_minmax(0,1fr)_6.5rem_7rem_9rem] ${selected ? "bg-blue-50" : "hover:bg-slate-50"}`}
+        className={`grid min-w-0 flex-1 grid-cols-[minmax(0,1fr)_auto] items-center gap-x-4 py-3.5 pr-4 text-left ${COLUMNS}`}
       >
-        <span aria-hidden="true" className={`absolute inset-y-0 left-0 w-1 ${held ? "bg-amber-400" : report.riskLevel ? RISK_BAR[report.riskLevel] : "bg-slate-200"}`} />
         <span className="hidden text-sm md:block">{riskText}</span>
         <span className="min-w-0">
           <span className="flex min-w-0 items-center gap-2">
@@ -135,13 +164,112 @@ interface DrawerProps {
   onSpam: () => void;
   onDelete: (event: FormEvent<HTMLFormElement>) => void;
   onPrint: () => void;
+  /** 자주 쓰는 문구 */
+  templates: ReplyTemplate[];
+  /** 합칠 수 있는 원래 신고 후보 (같은 학교의 공개된 신고) */
+  mergeCandidates: StaffReport[];
+  onMerge: (targetId: string) => void;
+}
+
+/** 문구를 입력칸에 넣는다. 이미 쓴 내용이 있으면 줄을 바꿔 뒤에 붙인다. */
+function insertTemplate(field: HTMLTextAreaElement | null, text: string) {
+  if (!field) return;
+  const current = field.value.trimEnd();
+  field.value = (current ? `${current}\n${text}` : text).slice(0, field.maxLength > 0 ? field.maxLength : undefined);
+  field.focus();
+}
+
+function TemplatePicker({ templates, kind, target }: { templates: ReplyTemplate[]; kind: ReplyTemplate["kind"]; target: () => HTMLTextAreaElement | null }) {
+  const list = templates.filter((item) => item.kind === kind);
+  if (list.length === 0) return null;
+  return (
+    <select
+      value=""
+      onChange={(event) => {
+        const picked = list.find((item) => item.id === event.target.value);
+        if (picked) insertTemplate(target(), picked.text);
+      }}
+      aria-label={kind === "note" ? "처리 메모에 자주 쓰는 문구 넣기" : "학생 답변에 자주 쓰는 문구 넣기"}
+      className="mt-1.5 h-8 w-full max-w-xs px-2 text-xs font-normal text-slate-600"
+    >
+      <option value="">자주 쓰는 문구 넣기…</option>
+      {list.map((item) => <option key={item.id} value={item.id}>{item.text.length > 40 ? `${item.text.slice(0, 40)}…` : item.text}</option>)}
+    </select>
+  );
+}
+
+/** 글자 두 개씩 묶음 — 띄어쓰기·문장부호를 빼고 비교한다(한국어 신고 문장 비교용). */
+function bigrams(text: string) {
+  const plain = text.toLocaleLowerCase().replace(/[^\p{L}\p{N}]/gu, "");
+  const set = new Set<string>();
+  for (let i = 0; i < plain.length - 1; i++) set.add(plain.slice(i, i + 2));
+  return set;
+}
+
+/** 두 신고 글이 얼마나 겹치는지 (0~1) */
+function overlap(a: Set<string>, b: Set<string>) {
+  if (a.size === 0 || b.size === 0) return 0;
+  let common = 0;
+  for (const gram of a) if (b.has(gram)) common++;
+  return common / Math.min(a.size, b.size);
+}
+
+const reportText = (item: StaffReport) => [item.title, reportPlace(item), item.description].filter(Boolean).join(" ");
+
+/** 중복 신고 합치기 — 원래 신고를 고른다. 내용·장소가 비슷한 신고를 먼저 보여 준다. */
+function MergePicker({ report, candidates, busy, onMerge, onCancel }: { report: StaffReport; candidates: StaffReport[]; busy: boolean; onMerge: (targetId: string) => void; onCancel: () => void }) {
+  const [query, setQuery] = useState("");
+  const [targetId, setTargetId] = useState("");
+  const q = query.trim().toLocaleLowerCase();
+  const mine = bigrams(reportText(report));
+  const place = report.locationType || report.location;
+  const list = candidates
+    .filter((item) => item.id !== report.id && item.moderationStatus !== "held")
+    .filter((item) => !q || [item.id, item.title, item.description, reportPlace(item), item.category].some((value) => value?.toLocaleLowerCase().includes(q)))
+    .map((item) => {
+      const similar = overlap(mine, bigrams(reportText(item)));
+      return { item, similar, score: similar * 3 + ((item.locationType || item.location) === place ? 0.5 : 0) + (item.category === report.category ? 0.3 : 0) };
+    })
+    .sort((a, b) => b.score - a.score || b.item.createdAt.localeCompare(a.item.createdAt))
+    .slice(0, 8);
+  return (
+    <div className="mt-3 space-y-3 rounded-xl border border-blue-200 bg-blue-50/60 p-4">
+      <p className="text-xs leading-relaxed text-blue-900">같은 문제를 먼저 신고한 <strong>원래 신고</strong>를 고르세요. 이 신고는 목록에서 내려가고, 이 신고에 공감한 학생은 원래 신고의 공감에 더해집니다. 이 신고를 한 학생은 "내 신고"에서 원래 신고의 처리 상황을 이어서 봅니다. 관리자는 '삭제된 신고'에서 되살릴 수 있습니다.</p>
+      <input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="제목, 내용, 위치, 접수번호로 찾기" aria-label="원래 신고 찾기" className="h-9 w-full px-3 text-sm" />
+      {list.length === 0 ? <p className="text-sm text-slate-500">고를 수 있는 신고가 없습니다.</p> : (
+        <ul className="max-h-64 divide-y divide-blue-100 overflow-y-auto rounded-lg border border-blue-100 bg-white">
+          {list.map(({ item, similar }) => (
+            <li key={item.id}>
+              <label className="flex cursor-pointer items-start gap-3 px-3 py-2.5 text-sm hover:bg-slate-50 has-[:checked]:bg-blue-50">
+                <input type="radio" name="merge-target" value={item.id} checked={targetId === item.id} onChange={() => setTargetId(item.id)} className="mt-1 accent-blue-600" />
+                <span className="min-w-0">
+                  <span className="flex min-w-0 items-baseline gap-2">
+                    <span className="truncate font-semibold text-slate-900">{item.title || "시설 문제 신고"}</span>
+                    {similar >= 0.35 && <span className="shrink-0 text-xs font-bold text-blue-700">내용이 비슷해요</span>}
+                  </span>
+                  <span className="block truncate text-xs text-slate-500">{item.id} · {reportPlace(item)} · {item.category} · {STATUS_MAP[item.status].label}</span>
+                </span>
+              </label>
+            </li>
+          ))}
+        </ul>
+      )}
+      <div className="flex flex-wrap gap-2">
+        <button type="button" disabled={!targetId || busy} onClick={() => onMerge(targetId)} className="inline-flex items-center gap-1.5 rounded-xl bg-blue-600 px-3.5 py-2 text-sm font-bold text-white disabled:opacity-50"><Combine className="h-4 w-4" />원래 신고에 합치기</button>
+        <button type="button" onClick={onCancel} className="rounded-xl border border-slate-300 bg-white px-3.5 py-2 text-sm font-semibold text-slate-700">취소</button>
+      </div>
+    </div>
+  );
 }
 
 export function StaffReportDrawer(props: DrawerProps) {
   const { report, position, onPrev, onNext, onClose, role, canDelete, deleteHint, busy, error, notice } = props;
   const closeRef = useRef<HTMLButtonElement | null>(null);
   const bodyRef = useRef<HTMLDivElement | null>(null);
+  const noteRef = useRef<HTMLTextAreaElement | null>(null);
+  const replyRef = useRef<HTMLTextAreaElement | null>(null);
   const [deleting, setDeleting] = useState(false);
+  const [merging, setMerging] = useState(false);
   const [viewerOpen, setViewerOpen] = useState(false);
   const sla = computeSla(report);
   const held = report.moderationStatus === "held";
@@ -152,6 +280,7 @@ export function StaffReportDrawer(props: DrawerProps) {
   // 다른 신고로 넘어가면 삭제 입력을 닫고 맨 위부터 보여 준다.
   useEffect(() => {
     setDeleting(false);
+    setMerging(false);
     bodyRef.current?.scrollTo(0, 0);
   }, [report.id]);
 
@@ -168,11 +297,12 @@ export function StaffReportDrawer(props: DrawerProps) {
     const onKey = (event: KeyboardEvent) => {
       if (event.key !== "Escape" || viewerOpen) return;
       if (deleting) setDeleting(false);
+      else if (merging) setMerging(false);
       else onClose();
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [onClose, deleting, viewerOpen]);
+  }, [onClose, deleting, merging, viewerOpen]);
 
   const navButton = "rounded-lg p-2 text-slate-500 hover:bg-slate-100 hover:text-slate-800 disabled:opacity-30 disabled:hover:bg-transparent";
 
@@ -272,12 +402,18 @@ export function StaffReportDrawer(props: DrawerProps) {
             <label className="block text-xs font-semibold text-slate-600">담당자
               <input name="assignee" defaultValue={report.assignee || ""} maxLength={100} className="mt-1.5 block h-10 w-full px-3 text-sm" placeholder="담당 부서 또는 담당자 (학생에게도 보여요)" />
             </label>
-            <label className="block text-xs font-semibold text-slate-600">처리 메모 <span className="font-normal text-slate-400">— 공개, 신고 상세의 "처리 결과"</span>
-              <textarea name="resolutionNote" defaultValue={report.resolutionNote || ""} maxLength={1000} rows={3} className="mt-1.5 block w-full px-3 py-2 text-sm" placeholder="확인 및 조치 내용을 입력하세요" />
-            </label>
-            <label className="block text-xs font-semibold text-slate-600">신고한 학생에게 답변 <span className="font-normal text-slate-400">— 그 학생에게만 보여요</span>
-              <textarea name="reporterReply" defaultValue={report.reporterReply || ""} maxLength={1000} rows={3} className="mt-1.5 block w-full px-3 py-2 text-sm" placeholder="예: 알려줘서 고마워요. 이번 주 금요일에 교체할 예정이에요." />
-            </label>
+            <div>
+              <label className="block text-xs font-semibold text-slate-600">처리 메모 <span className="font-normal text-slate-400">— 공개, 신고 상세의 "처리 결과"</span>
+                <textarea ref={noteRef} name="resolutionNote" defaultValue={report.resolutionNote || ""} maxLength={1000} rows={3} className="mt-1.5 block w-full px-3 py-2 text-sm" placeholder="확인 및 조치 내용을 입력하세요" />
+              </label>
+              <TemplatePicker templates={props.templates} kind="note" target={() => noteRef.current} />
+            </div>
+            <div>
+              <label className="block text-xs font-semibold text-slate-600">신고한 학생에게 답변 <span className="font-normal text-slate-400">— 그 학생에게만 보여요</span>
+                <textarea ref={replyRef} name="reporterReply" defaultValue={report.reporterReply || ""} maxLength={1000} rows={3} className="mt-1.5 block w-full px-3 py-2 text-sm" placeholder="예: 알려줘서 고마워요. 이번 주 금요일에 교체할 예정이에요." />
+              </label>
+              <TemplatePicker templates={props.templates} kind="reply" target={() => replyRef.current} />
+            </div>
             <div className="flex flex-wrap items-center gap-2">
               <button disabled={busy} className="inline-flex items-center gap-2 rounded-xl bg-blue-600 px-4 py-2.5 text-sm font-bold text-white hover:bg-blue-700 disabled:opacity-60"><Save className="h-4 w-4" />{busy ? "저장 중…" : "처리 내용 저장"}</button>
               {!held && <button type="button" onClick={props.onPrint} className="inline-flex items-center gap-1.5 rounded-xl border border-slate-300 bg-white px-3.5 py-2.5 text-sm font-semibold text-slate-700 hover:border-slate-400"><Printer className="h-4 w-4 text-slate-500" />작업 요청서</button>}
@@ -287,10 +423,12 @@ export function StaffReportDrawer(props: DrawerProps) {
           {role === "staff" && (
             <div className="border-t border-slate-200 px-5 py-4 sm:px-6">
               <div className="flex flex-wrap items-center gap-2">
+                <button type="button" disabled={busy || !canDelete} title={canDelete ? undefined : deleteHint} onClick={() => { setMerging((open) => !open); setDeleting(false); }} aria-expanded={merging} className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 px-3 py-2 text-sm font-semibold text-slate-700 hover:border-blue-200 hover:text-blue-700 disabled:opacity-50"><Combine className="h-4 w-4" />중복 신고 합치기</button>
                 <button type="button" disabled={busy || !canDelete} title={canDelete ? undefined : deleteHint} onClick={props.onSpam} className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 px-3 py-2 text-sm font-semibold text-slate-600 hover:border-rose-200 hover:text-rose-700 disabled:opacity-50"><Ban className="h-4 w-4" />장난 신고로 처리</button>
-                <button type="button" disabled={busy || !canDelete} title={canDelete ? undefined : deleteHint} onClick={() => setDeleting((open) => !open)} aria-expanded={deleting} className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 px-3 py-2 text-sm font-semibold text-rose-600 hover:border-rose-200 disabled:opacity-50"><Trash2 className="h-4 w-4" />삭제</button>
+                <button type="button" disabled={busy || !canDelete} title={canDelete ? undefined : deleteHint} onClick={() => { setDeleting((open) => !open); setMerging(false); }} aria-expanded={deleting} className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 px-3 py-2 text-sm font-semibold text-rose-600 hover:border-rose-200 disabled:opacity-50"><Trash2 className="h-4 w-4" />삭제</button>
                 {!canDelete && <span className="text-xs text-slate-500">{deleteHint}</span>}
               </div>
+              {merging && <MergePicker report={report} candidates={props.mergeCandidates} busy={busy} onMerge={props.onMerge} onCancel={() => setMerging(false)} />}
               {deleting && (
                 <form onSubmit={props.onDelete} className="mt-3 space-y-2 rounded-xl border border-rose-200 bg-rose-50 p-4">
                   <label className="block text-xs font-semibold text-rose-900">삭제 사유 (필수 — 처리 이력과 운영 기록에 남습니다)

@@ -485,6 +485,10 @@ export default function App() {
             isOpen={Boolean(detailReport)}
             onClose={() => setDetailReport(null)}
             onReportUpdated={handleReportUpdated}
+            onOpenReport={(id) => {
+              const found = allReportsMarked.find((item) => item.id === id);
+              if (found) openReport(found);
+            }}
           />
         )}
       </Suspense>

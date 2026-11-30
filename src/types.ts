@@ -225,6 +225,8 @@ export interface SchoolReport {
   riskAnalysis?: RiskAnalysis | null;
   /** 본인이 등록한 신고인지 (익명 소유 토큰으로 판별) */
   isMine?: boolean;
+  /** 운영진이 다른 신고에 합친 내 신고 — 처리 상황은 원래 신고를 따른다. */
+  mergedInto?: { id: string; title: string } | null;
   assignee?: string | null;
   resolutionNote?: string | null;
   reviewedAt?: string | null;
@@ -267,7 +269,7 @@ export interface ReportHistoryEntry {
   actor: "staff" | "teacher" | "reporter" | "system";
   /** 개인 계정 이름 또는 공용 계정 표시. 예전 이력에는 없다. */
   actorName?: string | null;
-  action: "status" | "assignee" | "reply" | "moderation" | "feedback" | "spam" | "delete" | "restore" | "followup" | "verify";
+  action: "status" | "assignee" | "reply" | "moderation" | "feedback" | "spam" | "delete" | "restore" | "followup" | "verify" | "merge";
   from?: string | null;
   to?: string | null;
 }
