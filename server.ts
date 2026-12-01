@@ -82,6 +82,7 @@ import { kstToday, plannedDateError } from "./src/utils/plannedDate";
 import { NOTICE_LIMITS, noticeActive, noticeInputError, pruneNotices, type SchoolNotice } from "./src/utils/notices";
 import { appendInspectionLog, INSPECTION_LIMITS, inspectionInputError, inspectionState, type InspectionItem } from "./src/utils/inspections";
 import { buildMorningDigest, type DigestReport } from "./src/utils/digest";
+import { addressPlace, roundCoordinates, sameRegion, type WeatherNow } from "./src/utils/weather";
 import { decodePhotoDataUrl, localPhotoBackend, newPhotoId, PHOTO_ID_PATTERN, PHOTO_RULES, PhotoCache, photoTypeFromId, supabasePhotoBackend, type IncomingPhoto, type PhotoBackend, type StoredPhoto } from "./server/api/photoStore";
 import { activeBlock, blockUntil, evaluateReporter, type BlockedReporter } from "./server/api/abuseGuard";
 import bcrypt from "bcryptjs";
@@ -3526,6 +3527,115 @@ app.get("/api/schools/:schoolId/notices", (req, res) => {
   if (!school) return safeError(res, 404, "지원 중인 학교를 찾을 수 없습니다.");
   const today = kstToday();
   return res.json({ ok: true, data: loadNotices().filter((notice) => notice.schoolId === school.id && noticeActive(notice, today)).map(publicNotice) });
+});
+
+// ---------------------------------------------------------------------------
+// 현황판 날씨 (weather.ts) — Open-Meteo(키 없는 공개 날씨 API)를 서버가 대신 불러 10분 동안 기억한다.
+// 브라우저가 바깥 주소로 직접 요청하지 않으니 CSP(connect-src 'self')는 그대로 둔다.
+// 좌표는 약 1km 단위로 줄여서 보내고, 날씨 결과만 메모리에 잠깐 둔다(저장소에 남기지 않는다).
+// ---------------------------------------------------------------------------
+
+const WEATHER_API_URL = process.env.WEATHER_API_URL?.trim() || "https://api.open-meteo.com/v1/forecast";
+const GEOCODING_API_URL = process.env.GEOCODING_API_URL?.trim() || "https://geocoding-api.open-meteo.com/v1/search";
+const WEATHER_TTL_MS = 10 * 60 * 1000;
+const weatherCache = new Map<string, { at: number; data: WeatherNow }>();
+/** 도시 이름 → 좌표. 학교 주소는 잘 바뀌지 않으니 서버가 떠 있는 동안 기억한다(못 찾은 것도). */
+const cityCache = new Map<string, { lat: number; lon: number } | null>();
+
+async function fetchJson(url: string): Promise<any> {
+  const res = await fetch(url, { signal: AbortSignal.timeout(6000), headers: { "User-Agent": "SchoolFix status board" } });
+  if (!res.ok) throw new Error(`날씨 API ${res.status}`);
+  return res.json();
+}
+
+/**
+ * 학교 주소 → 좌표. "광명시" 처럼 시·군 이름 전체로 먼저 찾고, 주소의 시·도와 같은 결과만 쓴다.
+ * 이름만으로 찾으면 다른 도의 같은 이름 마을(예: 전남 장흥군 광명)이 먼저 나오기 때문이다. 못 찾으면 null.
+ */
+async function cityCoordinates(place: NonNullable<ReturnType<typeof addressPlace>>): Promise<{ lat: number; lon: number } | null> {
+  const key = `${place.region ?? ""}|${place.queries[0]}`;
+  if (cityCache.has(key)) return cityCache.get(key) ?? null;
+  let coords: { lat: number; lon: number } | null = null;
+  for (const query of place.queries) {
+    const json = await fetchJson(`${GEOCODING_API_URL}?name=${encodeURIComponent(query)}&count=10&language=ko&countryCode=KR`);
+    const results: Array<{ name?: string; admin1?: string; latitude?: number; longitude?: number }> = Array.isArray(json?.results) ? json.results : [];
+    const best = results.find((item) => sameRegion(item.admin1, place.region) && typeof item.name === "string" && item.name.startsWith(place.city));
+    coords = best ? roundCoordinates(best.latitude, best.longitude) : null;
+    if (coords) break;
+  }
+  cityCache.set(key, coords);
+  return coords;
+}
+
+const num = (value: unknown): number | null => (typeof value === "number" && Number.isFinite(value) ? Math.round(value * 10) / 10 : null);
+
+async function weatherAt(lat: number, lon: number, source: WeatherNow["source"], place: string | null): Promise<WeatherNow> {
+  const key = `${source}:${lat},${lon}`;
+  const cached = weatherCache.get(key);
+  if (cached && Date.now() - cached.at < WEATHER_TTL_MS) return cached.data;
+  const params = new URLSearchParams({
+    latitude: String(lat),
+    longitude: String(lon),
+    current: "temperature_2m,apparent_temperature,weather_code,relative_humidity_2m,wind_speed_10m,is_day",
+    daily: "temperature_2m_max,temperature_2m_min,precipitation_probability_max",
+    timezone: "Asia/Seoul",
+    forecast_days: "1",
+    wind_speed_unit: "ms",
+  });
+  const json = await fetchJson(`${WEATHER_API_URL}?${params}`);
+  const current = json?.current ?? {};
+  const temperature = num(current.temperature_2m);
+  if (temperature === null || typeof current.weather_code !== "number") throw new Error("날씨 API 응답 형식이 다릅니다.");
+  const data: WeatherNow = {
+    temperature,
+    apparent: num(current.apparent_temperature),
+    code: current.weather_code,
+    isDay: current.is_day !== 0,
+    humidity: num(current.relative_humidity_2m),
+    wind: num(current.wind_speed_10m),
+    max: num(json?.daily?.temperature_2m_max?.[0]),
+    min: num(json?.daily?.temperature_2m_min?.[0]),
+    rainChance: num(json?.daily?.precipitation_probability_max?.[0]),
+    source,
+    place,
+    observedAt: typeof current.time === "string" ? current.time : new Date().toISOString(),
+  };
+  if (weatherCache.size > 500) weatherCache.clear();
+  weatherCache.set(key, { at: Date.now(), data });
+  return data;
+}
+
+/**
+ * 현황판 날씨. lat·lon 이 있으면 그 위치(기기 GPS), 없으면 schoolId 학교 주소의 시·군 날씨.
+ * 공개 화면이 1분마다 부르지 않도록 화면은 15분마다만 부른다.
+ */
+app.get("/api/weather", rateLimit("weather", { windowMs: 10 * 60 * 1000, max: 60, message: "날씨를 너무 자주 불렀습니다. 잠시 후 다시 시도해주세요." }), async (req, res) => {
+  let target: { lat: number; lon: number; source: WeatherNow["source"]; place: string | null };
+  if (req.query.lat !== undefined || req.query.lon !== undefined) {
+    const coords = roundCoordinates(req.query.lat, req.query.lon);
+    if (!coords) return safeError(res, 400, "위치 값이 올바르지 않습니다.");
+    target = { ...coords, source: "gps", place: null };
+  } else {
+    const school = findSchool(req.query.schoolId);
+    if (!school) return safeError(res, 404, "지원 중인 학교를 찾을 수 없습니다.");
+    const place = addressPlace(school.address);
+    if (!place) return safeError(res, 404, "학교 주소로 날씨 위치를 찾지 못했습니다.");
+    let coords: { lat: number; lon: number } | null;
+    try {
+      coords = await cityCoordinates(place);
+    } catch (err) {
+      return safeError(res, 502, "날씨를 불러오지 못했습니다.", err);
+    }
+    if (!coords) return safeError(res, 404, "학교 주소로 날씨 위치를 찾지 못했습니다.");
+    target = { ...coords, source: "school", place: place.city };
+  }
+  try {
+    const data = await weatherAt(target.lat, target.lon, target.source, target.place);
+    res.setHeader("Cache-Control", "private, max-age=300");
+    return res.json({ ok: true, data });
+  } catch (err) {
+    return safeError(res, 502, "날씨를 불러오지 못했습니다.", err);
+  }
 });
 
 /** 운영진·교사 화면 — 끝난 안내도 (한동안) 함께 보여 준다. */
