@@ -71,19 +71,13 @@ async function sendSubscription(subscription: PushSubscription): Promise<void> {
 
 /** 알림 켜기. 권한을 묻고, 구독을 만들어 서버에 등록한다. */
 export async function enablePush(): Promise<void> {
-  const config = await getPushConfig();
-  if (!config.enabled || !config.publicKey) throw new Error("이 서비스에서 알림 기능이 아직 설정되지 않았습니다.");
-  if (!pushSupported()) throw new Error("이 브라우저는 알림을 지원하지 않습니다.");
-  const permission = await Notification.requestPermission();
-  if (permission !== "granted") throw new Error("알림 권한이 허용되지 않았습니다. 브라우저 설정에서 이 사이트의 알림을 허용해주세요.");
-  const reg = await navigator.serviceWorker.register("/sw.js", { scope: "/" });
-  await navigator.serviceWorker.ready;
-  const subscription = (await reg.pushManager.getSubscription())
-    ?? (await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: base64UrlToBytes(config.publicKey) }));
-  await sendSubscription(subscription);
+  await sendSubscription(await ensureSubscription());
 }
 
-/** 알림 끄기. 서버에서 지우고 브라우저 구독도 해제한다. */
+/**
+ * 알림 끄기. 서버에서 지우고 브라우저 구독도 해제한다.
+ * 같은 브라우저에서 운영진 담당 알림을 켜 둔 선생님이면 서버 쪽 학생 알림만 지우고 브라우저 구독은 남긴다.
+ */
 export async function disablePush(): Promise<void> {
   const subscription = await currentSubscription();
   if (!subscription) return;
@@ -92,7 +86,12 @@ export async function disablePush(): Promise<void> {
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ endpoint: subscription.endpoint }),
   }).catch(() => undefined);
-  await subscription.unsubscribe();
+  const staffOn = await fetch("/api/staff/push/status", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ endpoint: subscription.endpoint }),
+  }).then((res) => res.json()).then((json) => Boolean(json?.subscribed)).catch(() => false);
+  if (!staffOn) await subscription.unsubscribe();
 }
 
 /** 이 기기에서 알림이 켜져 있는지 */
@@ -103,6 +102,64 @@ export async function pushIsOn(): Promise<boolean> {
     return Boolean(await currentSubscription()) && Notification.permission === "granted";
   } catch {
     return false;
+  }
+}
+
+/** 권한을 묻고 이 브라우저의 푸시 구독을 만든다(이미 있으면 그대로 쓴다). */
+async function ensureSubscription(): Promise<PushSubscription> {
+  const config = await getPushConfig();
+  if (!config.enabled || !config.publicKey) throw new Error("이 서비스에서 알림 기능이 아직 설정되지 않았습니다.");
+  if (!pushSupported()) throw new Error(isIosBrowserTab() ? "iPhone·iPad 는 이 사이트를 홈 화면에 추가한 뒤 그 앱에서 알림을 켤 수 있습니다." : "이 브라우저는 알림을 지원하지 않습니다.");
+  const permission = await Notification.requestPermission();
+  if (permission !== "granted") throw new Error("알림 권한이 허용되지 않았습니다. 브라우저 설정에서 이 사이트의 알림을 허용해주세요.");
+  const reg = await navigator.serviceWorker.register("/sw.js", { scope: "/" });
+  await navigator.serviceWorker.ready;
+  return (await reg.pushManager.getSubscription())
+    ?? (await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: base64UrlToBytes(config.publicKey) }));
+}
+
+/** 운영진·교사 담당 알림 켜기 — 내 계정이 담당자로 지정되면 이 기기로 알림이 온다. */
+export async function enableStaffPush(): Promise<void> {
+  const subscription = await ensureSubscription();
+  const res = await fetch("/api/staff/push/subscribe", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ subscription: subscription.toJSON() }),
+  });
+  const json = await res.json().catch(() => ({}));
+  if (!res.ok || !json.ok) throw new Error(json.error || "알림을 설정하지 못했습니다.");
+}
+
+/** 담당 알림 끄기. 같은 브라우저에서 학생 알림도 켜 두었으면 브라우저 구독은 남긴다. */
+export async function disableStaffPush(): Promise<void> {
+  const subscription = await currentSubscription();
+  if (!subscription) return;
+  const res = await fetch("/api/staff/push/unsubscribe", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ endpoint: subscription.endpoint }),
+  });
+  const json = await res.json().catch(() => ({}));
+  if (!res.ok || !json.ok) throw new Error(json.error || "알림을 끄지 못했습니다.");
+  if (!json.kept) await subscription.unsubscribe();
+}
+
+/** 이 브라우저가 내 계정의 담당 알림을 받고 있는지. 알림을 쓸 수 없는 환경이면 null */
+export async function staffPushStatus(): Promise<boolean | null> {
+  try {
+    const config = await getPushConfig();
+    if (!config.enabled || !pushSupported()) return null;
+    const subscription = await currentSubscription();
+    if (!subscription || Notification.permission !== "granted") return false;
+    const res = await fetch("/api/staff/push/status", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ endpoint: subscription.endpoint }),
+    });
+    const json = await res.json().catch(() => ({}));
+    return Boolean(res.ok && json.subscribed);
+  } catch {
+    return null;
   }
 }
 

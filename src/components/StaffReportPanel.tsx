@@ -1,9 +1,10 @@
 import { useEffect, useRef, useState } from "react";
 import type { FormEvent } from "react";
-import { Ban, Check, ChevronDown, ChevronUp, Clock, Combine, HandHeart, History, MessageSquarePlus, Printer, Save, ShieldAlert, Trash2, Volume2, X } from "lucide-react";
+import { Ban, Check, ChevronDown, ChevronUp, Clock, Combine, HandHeart, History, ImagePlus, Loader2, MessageSquarePlus, Printer, Repeat, Save, ShieldAlert, Trash2, UserCheck, Volume2, X } from "lucide-react";
 import { RISK_LEVEL_MAP, STATUS_MAP, type ReportHistoryEntry, type StaffReport } from "../types";
 import { computeSla, slaLabel, type SlaState } from "../utils/sla";
 import { formatNoise } from "../utils/noise";
+import { formatPlannedDate, kstToday, plannedOverdue, shortPlannedDate } from "../utils/plannedDate";
 import { PhotoGallery } from "./PhotoGallery";
 
 /*
@@ -42,6 +43,8 @@ function describeHistory(entry: ReportHistoryEntry): string {
     case "followup": return entry.to ?? "추가 설명";
     case "verify": return entry.to ?? "공감 학생 확인";
     case "merge": return `중복 신고 합침 — ${entry.from ?? "-"} → ${entry.to ?? "-"}`;
+    case "plan": return entry.to ? `조치 예정일 ${entry.from ? `${shortPlannedDate(entry.from)} → ` : ""}${formatPlannedDate(entry.to)}` : "조치 예정일 지움";
+    case "photo": return entry.to ?? "고친 뒤 사진";
     default: return entry.action;
   }
 }
@@ -109,6 +112,7 @@ export function StaffReportRow({ report, fresh, selected, onOpen, checked, onChe
   const riskText = <span className={`font-semibold ${risk ? risk.textColor : "text-slate-400"}`}>{report.riskLevel ?? "분석 대기"}</span>;
   const slaText = held ? <span className="text-amber-700">공개 전 검토</span> : <span className={slaTone(sla)}>{slaLabel(sla)}</span>;
   const followups = report.followups?.length ?? 0;
+  const planLate = plannedOverdue(report.plannedDate, report.status);
   return (
     <li className={`relative flex ${selected ? "bg-blue-50" : checked ? "bg-blue-50/50" : "hover:bg-slate-50"}`}>
       <span aria-hidden="true" className={`absolute inset-y-0 left-0 w-1 ${held ? "bg-amber-400" : report.riskLevel ? RISK_BAR[report.riskLevel] : "bg-slate-200"}`} />
@@ -126,6 +130,7 @@ export function StaffReportRow({ report, fresh, selected, onOpen, checked, onChe
           <span className="flex min-w-0 items-center gap-2">
             {fresh === "new" && <span className="shrink-0 text-xs font-bold text-blue-700">새 신고</span>}
             {fresh === "followup" && <span className="shrink-0 text-xs font-bold text-indigo-700">새 추가 설명</span>}
+            {report.recurrence && report.status !== "completed" && <span className="inline-flex shrink-0 items-center gap-0.5 text-xs font-bold text-rose-700" title={`${report.recurrence.id}를 처리 완료한 뒤 ${report.recurrence.days}일 만에 같은 곳에서 다시 신고됐어요`}><Repeat className="h-3 w-3" />다시 고장</span>}
             <span className="truncate text-[15px] font-bold text-slate-900">{report.title || "시설 문제 신고"}</span>
           </span>
           <span className="mt-0.5 flex min-w-0 items-center gap-x-2 text-[13px] text-slate-500">
@@ -136,8 +141,13 @@ export function StaffReportRow({ report, fresh, selected, onOpen, checked, onChe
           </span>
           <span className="mt-0.5 flex gap-x-2 text-[13px] md:hidden">{slaText}<span className="truncate text-slate-500">{report.assignee ? `담당 ${report.assignee}` : "담당자 미지정"}</span></span>
         </span>
-        <span className={`inline-flex items-center gap-1.5 justify-self-end text-sm font-semibold md:justify-self-start ${held ? "text-amber-700" : status.textColor}`}>
-          <span className={`h-2 w-2 shrink-0 rounded-full ${held ? "bg-amber-400" : status.dotClass}`} />{held ? "검토 대기" : status.label}
+        <span className="justify-self-end text-right md:justify-self-start md:text-left">
+          <span className={`inline-flex items-center gap-1.5 text-sm font-semibold ${held ? "text-amber-700" : status.textColor}`}>
+            <span className={`h-2 w-2 shrink-0 rounded-full ${held ? "bg-amber-400" : status.dotClass}`} />{held ? "검토 대기" : status.label}
+          </span>
+          {!held && report.plannedDate && report.status !== "completed" && (
+            <span className={`block text-xs ${planLate ? "font-semibold text-rose-600" : "text-slate-500"}`}>{planLate ? `예정일 ${shortPlannedDate(report.plannedDate)} 지남` : `${shortPlannedDate(report.plannedDate)} 예정`}</span>
+          )}
         </span>
         <span className="hidden text-sm md:block">{slaText}</span>
         <span className={`hidden truncate text-sm md:block ${report.assignee ? "text-slate-700" : "text-slate-400"}`}>{report.assignee || "미지정"}</span>
@@ -169,7 +179,23 @@ interface DrawerProps {
   /** 합칠 수 있는 원래 신고 후보 (같은 학교의 공개된 신고) */
   mergeCandidates: StaffReport[];
   onMerge: (targetId: string) => void;
+  /** 다른 신고를 패널에 연다 (다시 고장 난 곳의 지난 신고) */
+  onOpenReport: (id: string) => void;
+  /** 담당자 칸 자동완성 목록(datalist) id */
+  assigneeListId: string;
+  /** 개인 계정 이름 — "나에게 맡기기" 에 쓴다. 공용 계정이면 없다. */
+  myName?: string | null;
+  /** 고친 뒤 사진 */
+  photoBusy: boolean;
+  onUploadPhotos: (files: File[]) => void;
+  onDeletePhoto: (url: string) => void;
 }
+
+/** 고친 뒤 사진 최대 장수 (서버 MAX_RESOLUTION_PHOTOS 와 같다) */
+export const MAX_RESOLUTION_PHOTOS = 3;
+
+/** 조치 예정일을 고르면 아직 앞 단계인 상태를 "조치 예정" 으로 옮겨 준다. */
+const BEFORE_SCHEDULED = new Set(["pending", "reviewing", "assigned"]);
 
 /** 문구를 입력칸에 넣는다. 이미 쓴 내용이 있으면 줄을 바꿔 뒤에 붙인다. */
 function insertTemplate(field: HTMLTextAreaElement | null, text: string) {
@@ -268,6 +294,9 @@ export function StaffReportDrawer(props: DrawerProps) {
   const bodyRef = useRef<HTMLDivElement | null>(null);
   const noteRef = useRef<HTMLTextAreaElement | null>(null);
   const replyRef = useRef<HTMLTextAreaElement | null>(null);
+  const formRef = useRef<HTMLFormElement | null>(null);
+  const assigneeRef = useRef<HTMLInputElement | null>(null);
+  const photoInputRef = useRef<HTMLInputElement | null>(null);
   const [deleting, setDeleting] = useState(false);
   const [merging, setMerging] = useState(false);
   const [viewerOpen, setViewerOpen] = useState(false);
@@ -276,6 +305,17 @@ export function StaffReportDrawer(props: DrawerProps) {
   const status = STATUS_MAP[report.status];
   const risk = report.riskLevel ? RISK_LEVEL_MAP[report.riskLevel] : null;
   const suspicious = report.reporter.blocked || report.reporter.deviceReportCount >= 5;
+  const today = kstToday();
+  const planLate = plannedOverdue(report.plannedDate, report.status, today);
+  const afterPhotos = report.resolutionPhotos ?? [];
+  const recurrence = report.recurrence;
+  // 처리 입력칸은 이 값들이 바뀔 때만 새로 채운다. 사진·공감처럼 다른 값이 바뀌어도 쓰던 글이 지워지지 않게.
+  const formKey = [report.id, report.status, report.assignee, report.plannedDate, report.resolutionNote, report.reporterReply].join("|");
+
+  const pickScheduled = () => {
+    const radios = formRef.current?.elements.namedItem("status");
+    if (radios && "value" in radios && BEFORE_SCHEDULED.has(radios.value)) (radios as RadioNodeList).value = "scheduled";
+  };
 
   // 다른 신고로 넘어가면 삭제 입력을 닫고 맨 위부터 보여 준다.
   useEffect(() => {
@@ -340,6 +380,16 @@ export function StaffReportDrawer(props: DrawerProps) {
             </div>
           )}
 
+          {recurrence && (
+            <div className="mx-5 mt-4 rounded-xl border border-rose-200 bg-rose-50 p-4 text-sm sm:mx-6">
+              <p className="flex items-center gap-2 font-bold text-rose-900"><Repeat className="h-4 w-4" />다시 고장 난 곳일 수 있어요</p>
+              <p className="mt-1 leading-relaxed text-rose-800">
+                같은 곳의 같은 문제를 {new Date(recurrence.completedAt).toLocaleDateString("ko-KR")}에 처리 완료했는데, {recurrence.days === 0 ? "같은 날" : `${recurrence.days}일 만에`} 다시 신고됐어요. 지난번 조치가 충분했는지 확인해 보세요.
+              </p>
+              <button type="button" onClick={() => props.onOpenReport(recurrence.id)} className="mt-2 max-w-full truncate text-left font-bold text-rose-800 underline underline-offset-2">지난 신고 보기 · {recurrence.title}</button>
+            </div>
+          )}
+
           <div className="space-y-5 px-5 py-5 sm:px-6">
             <dl className="grid grid-cols-[5.5rem_minmax(0,1fr)] gap-x-3 gap-y-2 text-sm">
               <dt className="text-slate-500">장소</dt><dd className="break-keep font-semibold text-slate-900">{reportPlace(report) || "직접 확인 필요"}</dd>
@@ -351,6 +401,7 @@ export function StaffReportDrawer(props: DrawerProps) {
               <dt className="text-slate-500">접수</dt><dd className="text-slate-900">{new Date(report.createdAt).toLocaleString("ko-KR")}</dd>
               {!held && <><dt className="text-slate-500">처리 기한</dt><dd className="text-slate-900">{shortDate(sla.dueAt)} <span className={slaTone(sla)}>· {slaLabel(sla)}</span></dd></>}
               <dt className="text-slate-500">담당자</dt><dd className={report.assignee ? "font-semibold text-slate-900" : "text-slate-400"}>{report.assignee || "미지정"}</dd>
+              {report.plannedDate && <><dt className="text-slate-500">조치 예정일</dt><dd className={planLate ? "font-semibold text-rose-600" : "font-semibold text-slate-900"}>{formatPlannedDate(report.plannedDate)}{planLate ? " · 지났어요" : ""}</dd></>}
               {(report.meTooCount ?? 0) > 0 && <><dt className="text-slate-500">나도 겪었어요</dt><dd className="inline-flex items-center gap-1 font-semibold text-rose-600"><HandHeart className="h-3.5 w-3.5" />{report.meTooCount}명</dd></>}
               {suspicious && <><dt className="text-slate-500">신고 기기</dt><dd className="font-semibold text-slate-900">{report.reporter.blocked ? "검토 대상 기기" : `같은 기기에서 ${report.reporter.deviceReportCount}건`}</dd></>}
             </dl>
@@ -386,7 +437,7 @@ export function StaffReportDrawer(props: DrawerProps) {
             )}
           </div>
 
-          <form key={`${report.id}-${report.updatedAt}`} onSubmit={props.onSave} className="space-y-4 border-t border-slate-200 bg-slate-50 px-5 py-5 sm:px-6">
+          <form ref={formRef} key={formKey} onSubmit={props.onSave} className="space-y-4 border-t border-slate-200 bg-slate-50 px-5 py-5 sm:px-6">
             <h3 className="text-[15px] font-bold text-slate-900">처리하기</h3>
             <fieldset>
               <legend className="text-xs font-semibold text-slate-600">처리 상태</legend>
@@ -399,9 +450,29 @@ export function StaffReportDrawer(props: DrawerProps) {
                 ))}
               </div>
             </fieldset>
-            <label className="block text-xs font-semibold text-slate-600">담당자
-              <input name="assignee" defaultValue={report.assignee || ""} maxLength={100} className="mt-1.5 block h-10 w-full px-3 text-sm" placeholder="담당 부서 또는 담당자 (학생에게도 보여요)" />
-            </label>
+            <div className="grid gap-4 sm:grid-cols-[minmax(0,1fr)_11rem]">
+              <div>
+                <label className="block text-xs font-semibold text-slate-600">담당자
+                  <input ref={assigneeRef} name="assignee" list={props.assigneeListId} autoComplete="off" defaultValue={report.assignee || ""} maxLength={100} className="mt-1.5 block h-10 w-full px-3 text-sm" placeholder="담당 부서 또는 담당자 (학생에게도 보여요)" />
+                </label>
+                {props.myName && (
+                  <button type="button" onClick={() => { if (assigneeRef.current) { assigneeRef.current.value = props.myName ?? ""; assigneeRef.current.focus(); } }} className="mt-1.5 inline-flex items-center gap-1 text-xs font-semibold text-blue-700 hover:underline">
+                    <UserCheck className="h-3.5 w-3.5" />나에게 맡기기
+                  </button>
+                )}
+              </div>
+              <label className="block text-xs font-semibold text-slate-600">조치 예정일 <span className="font-normal text-slate-400">(선택)</span>
+                <input
+                  type="date"
+                  name="plannedDate"
+                  defaultValue={report.plannedDate || ""}
+                  min={report.plannedDate && report.plannedDate < today ? report.plannedDate : today}
+                  onChange={(event) => { if (event.target.value) pickScheduled(); }}
+                  className="mt-1.5 block h-10 w-full px-3 text-sm"
+                />
+              </label>
+            </div>
+            <p className="-mt-2 text-xs leading-relaxed text-slate-500">계정 이름으로 담당자를 정하면 그 사람이 담당 알림을 받아요. 조치 예정일은 학생 화면에 "n월 n일쯤 고칠 예정"으로 보이고, 날짜를 고를 때 아직 앞 단계면 상태도 '조치 예정'으로 바뀌어요.</p>
             <div>
               <label className="block text-xs font-semibold text-slate-600">처리 메모 <span className="font-normal text-slate-400">— 공개, 신고 상세의 "처리 결과"</span>
                 <textarea ref={noteRef} name="resolutionNote" defaultValue={report.resolutionNote || ""} maxLength={1000} rows={3} className="mt-1.5 block w-full px-3 py-2 text-sm" placeholder="확인 및 조치 내용을 입력하세요" />
@@ -419,6 +490,44 @@ export function StaffReportDrawer(props: DrawerProps) {
               {!held && <button type="button" onClick={props.onPrint} className="inline-flex items-center gap-1.5 rounded-xl border border-slate-300 bg-white px-3.5 py-2.5 text-sm font-semibold text-slate-700 hover:border-slate-400"><Printer className="h-4 w-4 text-slate-500" />작업 요청서</button>}
             </div>
           </form>
+
+          {!held && (
+            <section aria-label="고친 뒤 사진" className="border-t border-slate-200 bg-slate-50 px-5 py-4 sm:px-6">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h3 className="text-xs font-semibold text-slate-600">고친 뒤 사진 <span className="font-normal text-slate-400">{afterPhotos.length}/{MAX_RESOLUTION_PHOTOS} · 학생 화면에 고치기 전 사진과 나란히 보여요</span></h3>
+                {afterPhotos.length < MAX_RESOLUTION_PHOTOS && (
+                  <button type="button" disabled={props.photoBusy} onClick={() => photoInputRef.current?.click()} className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-bold text-slate-700 hover:border-slate-400 disabled:opacity-50">
+                    {props.photoBusy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <ImagePlus className="h-3.5 w-3.5" />}{props.photoBusy ? "올리는 중…" : "사진 올리기"}
+                  </button>
+                )}
+                <input
+                  ref={photoInputRef}
+                  type="file"
+                  accept="image/*"
+                  multiple
+                  className="hidden"
+                  aria-label="고친 뒤 사진 고르기"
+                  onChange={(event) => {
+                    const files = [...(event.target.files ?? [])].slice(0, MAX_RESOLUTION_PHOTOS - afterPhotos.length);
+                    event.target.value = "";
+                    if (files.length) props.onUploadPhotos(files);
+                  }}
+                />
+              </div>
+              {afterPhotos.length > 0 ? (
+                <ul className="mt-2.5 grid grid-cols-3 gap-2">
+                  {afterPhotos.map((photo, index) => (
+                    <li key={photo.url} className="relative overflow-hidden rounded-lg border border-slate-200 bg-white">
+                      <img src={photo.url} alt={`고친 뒤 사진 ${index + 1}`} loading="lazy" className="aspect-[4/3] w-full object-cover" />
+                      <button type="button" disabled={props.photoBusy} onClick={() => props.onDeletePhoto(photo.url)} aria-label={`고친 뒤 사진 ${index + 1} 지우기`} className="absolute right-1 top-1 rounded-md bg-white/90 p-1 text-slate-600 shadow-sm hover:text-rose-600 disabled:opacity-50"><X className="h-3.5 w-3.5" /></button>
+                    </li>
+                  ))}
+                </ul>
+              ) : (
+                <p className="mt-1.5 text-xs leading-relaxed text-slate-500">수리를 마치면 같은 자리를 찍어 올려 주세요. 사람 얼굴이나 이름표가 나오지 않게 찍어 주세요.</p>
+              )}
+            </section>
+          )}
 
           {role === "staff" && (
             <div className="border-t border-slate-200 px-5 py-4 sm:px-6">

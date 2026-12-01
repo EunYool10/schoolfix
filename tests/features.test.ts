@@ -6,12 +6,18 @@
  *  - 소음 재기 (src/utils/noise.ts): dB 계산과 서버 검사
  *  - 공감 기기 알림 (pushNotify.ts): 공감한 기기에만, 신고한 기기는 빼고
  *  - 내가 바꾼 학교 (src/utils/impact.ts): 학년도와 숫자
+ *  - 다시 고장 난 곳 (src/utils/recurrence.ts), 조치 예정일 (plannedDate.ts), 알려진 문제 안내 (notices.ts)
+ *  - 담당 알림 (pushNotify.ts): 운영진 기기와 학생 알림이 한 브라우저에 같이 있어도 서로 지우지 않게
  */
 
 import { buildPhotoDraftPrompt, validatePhotoDraft, PhotoDraftValidationError, type PhotoDraftContext } from "../server/api/photoDraft";
 import { castVote, currentVotes, MAX_VOTES, REOPEN_MIN_VOTES, shouldReopen, verificationCounts, type VerificationVote } from "../server/api/reportVerify";
 import { averageDb, formatNoise, NOISE_LIMITS, noiseLevelLabel, parseNoiseMeasurement, rmsToDb } from "../src/utils/noise";
-import { buildVerifyPush, meTooRecipientsFor, upsertPushRecord, type PushRecord } from "../server/api/pushNotify";
+import { buildAssignPush, buildReportPush, buildVerifyPush, meTooRecipientsFor, recipientsFor, removePushPart, staffRecipientsFor, upsertPushRecord, upsertStaffPushRecord, type PushRecord } from "../server/api/pushNotify";
+import { findRecurrence, samePlace, type RecurrenceCandidate } from "../src/utils/recurrence";
+import { formatPlannedDate, isValidDate, kstToday, plannedDateError, plannedOverdue, shortPlannedDate } from "../src/utils/plannedDate";
+import { noticeInputError, noticesFor, pruneNotices, type SchoolNotice } from "../src/utils/notices";
+import { changesSince, snapshotOf } from "../src/utils/reportUpdates";
 import { schoolYearOf, summarizeImpact } from "../src/utils/impact";
 import { findTemplateBlanks } from "../src/data/formExamples";
 import type { SchoolReport } from "../src/types";
@@ -167,6 +173,64 @@ check("고쳐진 곳은 최근 것부터, 공감하지 않은 신고는 빼고",
 const total = summarizeImpact(mine, all, meTooIds, votesLocal, null);
 check("전체 기간", total.myCount === 3 && total.myFixed === 2 && total.verifyCount === 2);
 check("기록이 없으면 0", summarizeImpact([], all, new Set(), {}, 2026).myCount === 0);
+
+// ---------------------------------------------------------------------------
+console.log("\n[다시 고장 난 곳]");
+const rc = (id: string, extra: Partial<RecurrenceCandidate>): RecurrenceCandidate => ({ id, schoolId: "cem-h", title: `신고 ${id}`, status: "pending", location: "화장실", locationType: "화장실", category: "시설 고장", locationDetail: "본관 2층 남자 화장실", createdAt: "2026-11-20T00:00:00.000Z", ...extra });
+const fixedBefore = rc("OLD", { status: "completed", createdAt: "2026-11-01T00:00:00.000Z", completedAt: "2026-11-10T03:00:00.000Z" });
+const reportedAgain = rc("NEW", { locationDetail: "2층 남자 화장실 세면대" });
+check("완료 10일 만에 같은 곳 같은 문제 → 다시 고장", findRecurrence(reportedAgain, [fixedBefore, reportedAgain])?.id === "OLD" && findRecurrence(reportedAgain, [fixedBefore, reportedAgain])?.days === 9);
+check("문제 종류가 다르면 아님", findRecurrence(rc("N2", { category: "위생 문제" }), [fixedBefore]) === null);
+check("세부 위치가 겹치지 않으면 아님", findRecurrence(rc("N3", { locationDetail: "별관 1층 여자 화장실" }), [fixedBefore]) === null);
+check("층 하나만 겹치면 아님 (본관 2층 남자 / 별관 2층 여자)", findRecurrence(rc("N6", { locationDetail: "별관 2층 여자 화장실" }), [fixedBefore]) === null);
+check("짧게 적어도 다 겹치면 같은 곳 (정수기 / 1층 정수기 옆)", samePlace(rc("A", { locationType: "복도", location: "복도", locationDetail: "정수기" }), rc("B", { locationType: "복도", location: "복도", locationDetail: "1층 정수기 옆" })));
+check("30일이 지나면 아님", findRecurrence(rc("N4", { createdAt: "2026-12-15T00:00:00.000Z" }), [fixedBefore]) === null);
+check("아직 처리 중인 신고는 기준이 아님", findRecurrence(reportedAgain, [{ ...fixedBefore, status: "in_progress" }]) === null);
+check("지운 신고·다른 학교는 기준이 아님", findRecurrence(reportedAgain, [{ ...fixedBefore, deletedAt: "2026-11-11T00:00:00.000Z" }, { ...fixedBefore, id: "OTHER", schoolId: "gmgd-e" }]) === null);
+check("완료 전에 들어온 신고는 다시 고장이 아님", findRecurrence(rc("N5", { createdAt: "2026-11-05T00:00:00.000Z" }), [fixedBefore]) === null);
+check("둘 다 세부 위치가 없으면 같은 공식 위치일 때만", samePlace(rc("A", { locationDetail: null, locationId: "toilet-2f" }), rc("B", { locationDetail: null, locationId: "toilet-2f" })) && !samePlace(rc("A", { locationDetail: null }), rc("B", { locationDetail: null })));
+const twice = [fixedBefore, rc("MID", { status: "completed", createdAt: "2026-11-12T00:00:00.000Z", completedAt: "2026-11-15T00:00:00.000Z" })];
+check("여러 번 고쳤으면 가장 최근 완료를 가리킴", findRecurrence(reportedAgain, twice)?.id === "MID");
+
+// ---------------------------------------------------------------------------
+console.log("\n[조치 예정일]");
+check("한국 날짜 (자정 넘으면 다음 날)", kstToday(Date.parse("2026-12-01T15:30:00.000Z")) === "2026-12-02" && kstToday(Date.parse("2026-12-01T14:30:00.000Z")) === "2026-12-01");
+check("없는 날짜는 거름", !isValidDate("2026-02-30") && isValidDate("2028-02-29") && !isValidDate("2026-2-3"));
+check("오늘·1년 안은 허용", plannedDateError("2026-12-01", "2026-12-01") === null && plannedDateError("2027-12-01", "2026-12-01") === null);
+check("지난 날짜·1년 넘게는 거부", plannedDateError("2026-11-30", "2026-12-01") !== null && plannedDateError("2027-12-02", "2026-12-01") !== null);
+check("이미 정해 둔 지난 날짜는 그대로 저장 가능", plannedDateError("2026-11-20", "2026-12-01", "2026-11-20") === null);
+check("표시 형식", formatPlannedDate("2026-12-04") === "12월 4일 (금)" && shortPlannedDate("2026-12-04") === "12/4");
+check("예정일 지남 (완료 전만)", plannedOverdue("2026-11-30", "scheduled", "2026-12-01") && !plannedOverdue("2026-12-01", "scheduled", "2026-12-01") && !plannedOverdue("2026-11-30", "completed", "2026-12-01"));
+const planPush = buildReportPush({ id: "REP-20261201-0001", schoolId: "cem-h" }, { planned: "2026-12-04" });
+check("예정일 알림 (내용은 싣지 않음)", planPush?.title === "고칠 날짜가 정해졌어요" && planPush.body.includes("12월 4일"), JSON.stringify(planPush));
+const seenBefore = snapshotOf({ id: "R", status: "assigned", plannedDate: null });
+check("내 신고 새 소식 — 예정일이 생기면 표시", changesSince(seenBefore, { id: "R", status: "assigned", plannedDate: "2026-12-04" }).join() === "plan" && changesSince(snapshotOf({ id: "R", status: "assigned", plannedDate: "2026-12-04" }), { id: "R", status: "assigned", plannedDate: "2026-12-04" }).length === 0);
+check("예정일 기능 전에 기억한 신고는 예정일이 없으면 그대로", changesSince({ status: "assigned", moderation: "approved", replyAt: "" }, { id: "R", status: "assigned" }).length === 0);
+
+// ---------------------------------------------------------------------------
+console.log("\n[알려진 문제 안내]");
+const nt = (id: string, extra: Partial<SchoolNotice>): SchoolNotice => ({ id, schoolId: "cem-h", locationType: "화장실", place: null, text: "공사 중", until: null, createdAt: "2026-11-30T00:00:00.000Z", ...extra });
+const noticeList = [nt("T1", {}), nt("ALL", { locationType: null, createdAt: "2026-12-01T00:00:00.000Z" }), nt("OLD", { until: "2026-11-30" }), nt("GYM", { locationType: "체육관" })];
+check("고른 장소 안내 + 학교 전체 안내, 장소 안내 먼저", noticesFor(noticeList, "화장실", "2026-12-01").map((item) => item.id).join() === "T1,ALL");
+check("끝난 안내는 빼고, 끝나는 날까지는 보임", noticesFor(noticeList, "화장실", "2026-11-30").map((item) => item.id).join() === "T1,OLD,ALL");
+check("입력 검사", noticeInputError({ text: "공사 중이에요", place: "", until: null }, "2026-12-01") === null && noticeInputError({ text: "x", place: "", until: null }, "2026-12-01") !== null && noticeInputError({ text: "공사 중", place: "", until: "2026-11-30" }, "2026-12-01") !== null && noticeInputError({ text: "공사 중", place: "", until: "2027-07-01" }, "2026-12-01") !== null);
+check("끝난 지 30일 넘은 안내는 저장할 때 지움", pruneNotices([nt("A", { until: "2026-10-01" }), nt("B", { until: "2026-11-15" }), nt("C", {})], "2026-12-01").map((item) => item.id).join() === "B,C");
+
+// ---------------------------------------------------------------------------
+console.log("\n[담당 알림]");
+const staffSub = { endpoint: "https://fcm.googleapis.com/fcm/send/staff", keys: { p256dh: "p".repeat(80), auth: "a".repeat(20) } };
+const studentFirst = upsertPushRecord([], staffSub, ["owner-hash"]).list;
+const both = upsertStaffPushRecord(studentFirst, staffSub, "acc-1").list;
+check("같은 브라우저 — 학생 알림과 담당 알림을 한 기록에", both.length === 1 && both[0].staffAccountId === "acc-1" && both[0].ownerTokenHashes.includes("owner-hash"));
+check("학생 알림을 다시 등록해도 담당 알림은 남음", upsertPushRecord(both, staffSub, ["owner-2"]).list[0].staffAccountId === "acc-1");
+check("담당 알림은 그 계정 기기에만", staffRecipientsFor(both, ["acc-1"]).length === 1 && staffRecipientsFor(both, ["acc-2"]).length === 0 && recipientsFor(upsertStaffPushRecord([], staffSub, "acc-1").list, ["owner-hash"]).length === 0);
+const studentOff = removePushPart(both, staffSub.endpoint, "student");
+check("학생 알림을 꺼도 담당 알림은 남음", studentOff.kept && studentOff.list[0].staffAccountId === "acc-1" && studentOff.list[0].ownerTokenHashes.length === 0);
+check("다른 계정은 담당 알림을 못 끔", !removePushPart(both, staffSub.endpoint, "staff", "acc-2").changed);
+const staffOff = removePushPart(studentOff.list, staffSub.endpoint, "staff", "acc-1");
+check("둘 다 끄면 기록을 지움", staffOff.changed && !staffOff.kept && staffOff.list.length === 0);
+const assignPush = buildAssignPush({ id: "REP-20261201-0002", schoolId: "cem-h" }, "김교감", 2);
+check("담당 알림은 운영진 화면 그 신고로 열림", assignPush.url === "/?view=staff&school=cem-h&report=REP-20261201-0002" && assignPush.body.includes("외 2건") && assignPush.body.includes("김교감"));
 
 console.log(`\n${"=".repeat(60)}`);
 console.log(`통과 ${passed} / 실패 ${failed}`);
