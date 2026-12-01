@@ -369,11 +369,73 @@ async function mainScenarios(server, storage) {
   const staffOff = await call("POST", "/api/staff/push/unsubscribe", { endpoint: staffSub.endpoint }, ctx.ops);
   check("담당 알림 끄기", staffOff.status === 200 && staffOff.json.kept === false && (await pushStatus(ctx.ops)).json.subscribed === false);
 
+  section("학교만 보는 신고 · 내부 메모 · 아침 요약 · 정기 점검");
+  const secret = await call("POST", "/api/reports", report({ locationDetail: "별관 2층 남자 화장실", description: "별관 2층 남자 화장실 칸막이 위에 수상한 물건이 붙어 있어요.", private: true }));
+  const secretId = secret.json.data?.id;
+  check("학교만 보기로 접수", secret.status === 201 && secret.json.data.visibility === "private", JSON.stringify(secret.json).slice(0, 200));
+  check("공개 목록·상세에 없음", !(await call("GET", `/api/reports?schoolId=${SCHOOL}`)).json.data.some((r) => r.id === secretId) && (await call("GET", `/api/reports/${secretId}?schoolId=${SCHOOL}`)).status === 404);
+  const secretMine = (await call("POST", "/api/reports/mine", { schoolId: SCHOOL, tokens: [secret.json.ownerToken] })).json.data;
+  check("신고한 학생의 내 신고에는 보임", secretMine.length === 1 && secretMine[0].visibility === "private");
+  check("교사 화면에는 보임", (await call("GET", `/api/staff/reports?schoolId=${SCHOOL}`, undefined, ctx.kim)).json.data.some((r) => r.id === secretId));
+  check("공감 받지 않음", (await call("POST", `/api/reports/${secretId}/me-too`, { schoolId: SCHOOL, deviceToken: "d".repeat(64) })).status === 404);
+  const dupForSecret = await call("POST", "/api/reports", report({ locationDetail: "별관 2층 남자 화장실", description: "별관 2층 화장실에 이상한 물건이 있어요." }));
+  check("학교만 보는 신고에는 합칠 수 없음", (await call("POST", `/api/staff/reports/${dupForSecret.json.data.id}/merge?schoolId=${SCHOOL}`, { targetId: secretId }, ctx.ops)).status === 400);
+  const secretPhoto = await call("POST", "/api/reports", report({ description: "별관 3층 여자 화장실 휴지통 옆에 이상한 장치가 있어요.", private: true, photos: [{ dataUrl: PNG, name: "x.png" }] }));
+  await call("PATCH", `/api/staff/reports/${secretPhoto.json.data.id}/moderation?schoolId=${SCHOOL}`, { action: "approve" }, ctx.master);
+  const secretPhotoUrl = (await call("POST", "/api/reports/mine", { schoolId: SCHOOL, tokens: [secretPhoto.json.ownerToken] })).json.data[0]?.photos?.[0]?.url;
+  const secretPhotoRes = await fetch(server.base + secretPhotoUrl);
+  check("학교만 보는 신고의 사진은 주소를 받은 학생만 열고 저장하지 않음", secretPhotoRes.status === 200 && /no-store/.test(secretPhotoRes.headers.get("cache-control") ?? ""));
+
+  const toHide = await call("POST", "/api/reports", report({ description: "2학년 4반 사물함에 누가 낙서를 했어요." }));
+  const hideId = toHide.json.data.id;
+  check("다른 학교 교사는 학교만 보기로 못 바꿈", (await call("POST", `/api/staff/reports/${hideId}/make-private?schoolId=${SCHOOL}`, undefined, ctx.lee)).status === 401);
+  const hidden = await call("POST", `/api/staff/reports/${hideId}/make-private?schoolId=${SCHOOL}`, undefined, ctx.kim);
+  check("교사가 학교만 보기로 바꿈 → 공개 목록에서 빠짐", hidden.status === 200 && hidden.json.data.visibility === "private" && (await call("GET", `/api/reports/${hideId}?schoolId=${SCHOOL}`)).status === 404);
+  check("이미 학교만 보기면 409", (await call("POST", `/api/staff/reports/${hideId}/make-private?schoolId=${SCHOOL}`, undefined, ctx.kim)).status === 409);
+
+  const noteTarget = dupForSecret.json.data.id;
+  const note = await call("POST", `/api/staff/reports/${noteTarget}/notes?schoolId=${SCHOOL}`, { text: "업체에 전화함 — 목요일 오후 방문" }, ctx.kim);
+  const noteId = note.json.data?.staffNotes?.[0]?.id;
+  check("내부 메모 남기기 (교사)", note.status === 201 && note.json.data.staffNotes.length === 1 && note.json.data.staffNotes[0].actorName === "kim.t 님");
+  check("내부 메모는 학생에게 안 나감", !("staffNotes" in (await call("GET", `/api/reports/${noteTarget}?schoolId=${SCHOOL}`)).json.data) && !("staffNotes" in (await call("POST", "/api/reports/mine", { schoolId: SCHOOL, tokens: [dupForSecret.json.ownerToken] })).json.data[0]));
+  check("빈 메모·다른 학교 교사는 거부", (await call("POST", `/api/staff/reports/${noteTarget}/notes?schoolId=${SCHOOL}`, { text: " " }, ctx.kim)).status === 400 && (await call("POST", `/api/staff/reports/${noteTarget}/notes?schoolId=${SCHOOL}`, { text: "x" }, ctx.lee)).status === 401);
+  check("남이 쓴 메모는 못 지움 (관리자 아님)", (await call("DELETE", `/api/staff/reports/${noteTarget}/notes/${noteId}?schoolId=${SCHOOL}`, undefined, ctx.ops)).status === 403);
+  check("내 메모는 지움", (await call("DELETE", `/api/staff/reports/${noteTarget}/notes/${noteId}?schoolId=${SCHOOL}`, undefined, ctx.kim)).json.data?.staffNotes?.length === 0);
+
+  check("공용 계정은 아침 요약 못 받음", (await call("POST", "/api/staff/push/digest-test", undefined, ctx.master)).status === 403);
+  await call("PATCH", `/api/staff/reports/${noteTarget}?schoolId=${SCHOOL}`, { status: "assigned", assignee: "ops 님" }, ctx.kim);
+  const digestNow = await call("POST", "/api/staff/push/digest-test", undefined, ctx.ops);
+  check("아침 요약 미리 보기 — 내 담당이 들어감", digestNow.status === 200 && /내 담당 \d+건/.test(digestNow.json.text ?? "") && digestNow.json.sent === 0, JSON.stringify(digestNow.json));
+  const digestSub = { endpoint: "https://fcm.googleapis.com/fcm/send/e2e-digest", keys: { p256dh: "BNcRdreALRFXTkOOUHK1EtK2wtaz5Ry4YfYCA_0QTpQtUbVlUls0VJXg7A8u-Ts1XbjhazAkj7I99e8QcYP7DkM", auth: "tBHItJI5svbpez7KI4CCXg" } };
+  check("담당 알림을 켜면 아침 요약도 켜짐", (await call("POST", "/api/staff/push/subscribe", { subscription: digestSub }, ctx.ops)).json.digest === true);
+  check("아침 요약만 끄기", (await call("POST", "/api/staff/push/subscribe", { subscription: digestSub, digest: false }, ctx.ops)).json.digest === false && (await call("POST", "/api/staff/push/status", { endpoint: digestSub.endpoint }, ctx.ops)).json.digest === false);
+  await call("POST", "/api/staff/push/unsubscribe", { endpoint: digestSub.endpoint }, ctx.ops);
+
+  const inspBody = { name: "본관 1층 소화기", locationType: "교실", place: "중앙 계단 옆", cycleDays: 30 };
+  const insp = await call("POST", `/api/staff/inspections?schoolId=${SCHOOL}`, inspBody, ctx.kim);
+  const inspId = insp.json.data?.id;
+  check("정기 점검 항목 만들기 (교사) — 처음엔 바로 점검할 곳", insp.status === 201 && insp.json.data.state === "due", JSON.stringify(insp.json));
+  check("주기·장소가 틀리면 거부", (await call("POST", `/api/staff/inspections?schoolId=${SCHOOL}`, { ...inspBody, cycleDays: 5 }, ctx.kim)).status === 400 && (await call("POST", `/api/staff/inspections?schoolId=${SCHOOL}`, { ...inspBody, locationType: "우주정거장" }, ctx.kim)).status === 400);
+  check("다른 학교 교사·학생은 못 봄", (await call("GET", `/api/staff/inspections?schoolId=${SCHOOL}`, undefined, ctx.lee)).status === 401 && (await call("GET", `/api/staff/inspections?schoolId=${SCHOOL}`)).status === 401);
+  const checkedOk = await call("POST", `/api/staff/inspections/${inspId}/check?schoolId=${SCHOOL}`, { result: "ok" }, ctx.ops);
+  check("이상 없음 → 30일 뒤 다음 점검", checkedOk.status === 200 && checkedOk.json.data.state === "ok" && checkedOk.json.data.daysLeft === 30 && checkedOk.json.data.logs[0].by === "ops 님");
+  check("신고로 등록하려면 설명이 필요", (await call("POST", `/api/staff/inspections/${inspId}/check?schoolId=${SCHOOL}`, { result: "issue", note: "x", report: { category: "안전 위험", title: "소화기 압력 부족" } }, ctx.kim)).status === 400);
+  const issue = await call("POST", `/api/staff/inspections/${inspId}/check?schoolId=${SCHOOL}`, { result: "issue", note: "압력 게이지가 빨간 칸(충전 필요)에 있어요.", report: { category: "안전 위험", title: "소화기 압력 부족" } }, ctx.kim);
+  const inspReport = issue.json.reportId ? (await call("GET", `/api/reports/${issue.json.reportId}?schoolId=${SCHOOL}`)).json.data : null;
+  check("문제 있음 → 신고로 등록 (확인 중 · 점검에서 옴)", issue.status === 200 && inspReport?.status === "reviewing" && inspReport?.source === "inspection" && inspReport?.locationDetail === "중앙 계단 옆" && issue.json.data.logs[0].reportId === issue.json.reportId, JSON.stringify(issue.json).slice(0, 300));
+  const inspHistory = (await call("GET", `/api/staff/reports?schoolId=${SCHOOL}`, undefined, ctx.ops)).json.data.find((r) => r.id === issue.json.reportId)?.history ?? [];
+  check("등록한 신고의 처리 이력에 어느 점검인지 남음", inspHistory.some((h) => h.action === "inspection" && h.to.includes("본관 1층 소화기") && h.actorName === "kim.t 님"));
+  const privateIssue = await call("POST", `/api/staff/inspections/${inspId}/check?schoolId=${SCHOOL}`, { result: "issue", note: "화장실 칸막이에 구멍이 뚫려 있어요.", report: { category: "안전 위험", title: "칸막이 구멍", private: true } }, ctx.kim);
+  check("학교만 보기로도 등록 가능", (await call("GET", `/api/reports/${privateIssue.json.reportId}?schoolId=${SCHOOL}`)).status === 404);
+  check("점검 기록은 최근 것부터", privateIssue.json.data.logs.length === 3 && privateIssue.json.data.logs[0].result === "issue");
+  check("항목 고치기", (await call("PATCH", `/api/staff/inspections/${inspId}?schoolId=${SCHOOL}`, { ...inspBody, name: "본관 1층 소화기 (2대)", cycleDays: 90 }, ctx.kim)).json.data?.name === "본관 1층 소화기 (2대)");
+  check("항목 지우기", (await call("DELETE", `/api/staff/inspections/${inspId}?schoolId=${SCHOOL}`, undefined, ctx.kim)).status === 200 && (await call("GET", `/api/staff/inspections?schoolId=${SCHOOL}`, undefined, ctx.kim)).json.data.length === 0);
+
   section("운영 기록");
   await sleep(300);
   const audit = await call("GET", "/api/staff/audit?limit=500", undefined, ctx.boss);
   const actions = new Set((audit.json.data ?? []).map((entry) => entry.action));
-  for (const action of ["login", "account.create", "owner.designate", "report.approve", "report.delete", "report.restore", "report.purge", "report.spam", "report.merge", "report.bulk", "settings.templates", "notice.create", "notice.delete"]) {
+  for (const action of ["login", "account.create", "owner.designate", "report.approve", "report.delete", "report.restore", "report.purge", "report.spam", "report.merge", "report.bulk", "settings.templates", "notice.create", "notice.delete", "report.private", "inspection.create", "inspection.delete"]) {
     check(`운영 기록: ${action}`, actions.has(action));
   }
   const deleteEntry = (audit.json.data ?? []).find((entry) => entry.action === "report.delete" && entry.target === ctx.r1);

@@ -24,6 +24,7 @@ const StudentReportView = lazyScreen(loadStudentReportView);
 const ReportListView = lazyScreen(loadReportListView);
 const ReportDetailModal = lazyScreen(loadReportDetailModal);
 const StaffPortal = lazyScreen(() => import("./components/StaffPortal").then((m) => m.StaffPortal));
+const StatusBoardView = lazyScreen(() => import("./components/StatusBoardView").then((m) => m.StatusBoardView));
 const ServicePolicyDialog = lazyScreen(() => import("./components/ServicePolicyDialog").then((m) => m.ServicePolicyDialog));
 const CreditsDialog = lazyScreen(() => import("./components/CreditsDialog").then((m) => m.CreditsDialog));
 
@@ -42,7 +43,7 @@ import { syncPush } from "./utils/push";
 import { lazyScreen } from "./utils/lazyScreen";
 import type { PublicNotice } from "./utils/notices";
 
-type View = "SCHOOL_SELECT" | "HOME" | "NEW_REPORT" | "REPORTS" | "STAFF";
+type View = "SCHOOL_SELECT" | "HOME" | "NEW_REPORT" | "REPORTS" | "STAFF" | "BOARD";
 
 interface ToastState {
   id: string;
@@ -68,7 +69,9 @@ export default function App() {
   const [pendingReportId, setPendingReportId] = useState<string | null>(null);
   /** 담당 알림을 누르고 들어와 운영진 화면에서 열어야 할 신고 (/?view=staff&report=…) */
   const [pendingStaffReportId, setPendingStaffReportId] = useState<string | null>(null);
-  const clearPendingStaffReport = useCallback(() => setPendingStaffReportId(null), []);
+  /** 아침 요약을 누르고 들어와 열어야 할 운영진 탭 (/?view=staff&tab=mine) */
+  const [pendingStaffTab, setPendingStaffTab] = useState<string | null>(null);
+  const clearPendingStaffReport = useCallback(() => { setPendingStaffReportId(null); setPendingStaffTab(null); }, []);
   /** 학교가 걸어 둔 알려진 문제 안내 */
   const [notices, setNotices] = useState<PublicNotice[]>([]);
   const riskRefreshAttempts = useRef(0);
@@ -167,15 +170,23 @@ export default function App() {
       //  /?view=report&id=…&school=…   → 그 신고 상세 ("진짜 고쳐졌나요?" 알림)
       const params = new URLSearchParams(window.location.search);
       const linkView = params.get("view");
-      const linkedSchool = linkView === "mine" || linkView === "report" || linkView === "staff" ? available.find((school) => school.id === params.get("school")) : undefined;
+      const linkedSchool = linkView === "mine" || linkView === "report" || linkView === "staff" || linkView === "board" ? available.find((school) => school.id === params.get("school")) : undefined;
       const linkedReportId = linkView === "report" ? params.get("id") : null;
+      //  /?view=board&school=…  → 공개 현황판. TV 에 띄워 두고 새로고침해도 그대로이도록 주소를 남긴다.
+      if (linkedSchool && linkView === "board") {
+        setSelectedSchool(linkedSchool);
+        setView("BOARD");
+        return;
+      }
       if (params.has("view")) window.history.replaceState(null, "", window.location.pathname);
       //  /?view=staff&school=…&report=…  → 운영진 화면에서 그 신고 (담당 알림)
+      //  /?view=staff&school=…&tab=mine   → 운영진 화면 "내 담당" 탭 (아침 요약)
       if (linkedSchool && linkView === "staff") {
         setSelectedSchool(linkedSchool);
         try { localStorage.setItem("schoolfix_selected_school_v1", linkedSchool.id); } catch { /* school remains selected in memory */ }
         const staffReportId = params.get("report");
         if (staffReportId && /^REP-\d{8}-\d{4,}$/.test(staffReportId)) setPendingStaffReportId(staffReportId);
+        if (params.get("tab") === "mine") setPendingStaffTab("mine");
         setView("STAFF");
         return;
       }
@@ -428,6 +439,34 @@ export default function App() {
     refreshAll();
   };
 
+  // 현황판에서 브라우저 뒤로 가기를 누르면 신고 목록으로 돌아간다.
+  useEffect(() => {
+    if (view !== "BOARD") return;
+    const onPop = () => setView("REPORTS");
+    window.addEventListener("popstate", onPop);
+    return () => window.removeEventListener("popstate", onPop);
+  }, [view]);
+
+  /** 공개 현황판 열기 — 주소를 바꿔 두어 그대로 복사해 TV 에 띄울 수 있게 한다. */
+  const openBoard = () => {
+    if (!selectedSchool) return;
+    window.history.pushState(null, "", `/?view=board&school=${encodeURIComponent(selectedSchool.id)}`);
+    setView("BOARD");
+  };
+  const exitBoard = () => {
+    window.history.replaceState(null, "", window.location.pathname);
+    setView("REPORTS");
+  };
+
+  // 현황판은 머리글·바닥글 없이 화면 전체를 쓴다(현관 TV·게시판 모니터용).
+  if (view === "BOARD" && selectedSchool) {
+    return (
+      <Suspense fallback={<ScreenLoading />}>
+        <StatusBoardView schoolName={selectedSchool.schoolName} reports={reports} notices={notices} onRefresh={refreshAll} onExit={exitBoard} />
+      </Suspense>
+    );
+  }
+
   return (
     <div className="min-h-screen flex flex-col bg-paper font-sans antialiased text-slate-900">
       {/* 토스트 */}
@@ -447,7 +486,7 @@ export default function App() {
         ))}
       </div>
 
-      {selectedSchool && view !== "SCHOOL_SELECT" && <Header view={view} onNavigate={requestView} updatesCount={myUpdates.size} schoolName={selectedSchool.schoolName} onChangeSchool={() => requestView("SCHOOL_SELECT")} />}
+      {selectedSchool && view !== "SCHOOL_SELECT" && <Header view={view === "BOARD" ? null : view} onNavigate={requestView} updatesCount={myUpdates.size} schoolName={selectedSchool.schoolName} onChangeSchool={() => requestView("SCHOOL_SELECT")} />}
 
       <main className="flex-1">
         <div className="mx-auto max-w-6xl px-4 pt-6 pb-28 sm:px-6 sm:pt-10 md:pb-16">
@@ -496,10 +535,11 @@ export default function App() {
                 onRecoverReport={handleRecoverReport}
                 schoolName={selectedSchool.schoolName}
                 notices={notices}
+                onOpenBoard={openBoard}
               />
             )}
             {view === "STAFF" && (
-              <StaffPortal schoolId={selectedSchool.id} schoolName={selectedSchool.schoolName} reports={allReportsMarked} onRefresh={refreshAll} initialReportId={pendingStaffReportId} onInitialReportOpened={clearPendingStaffReport} />
+              <StaffPortal schoolId={selectedSchool.id} schoolName={selectedSchool.schoolName} reports={allReportsMarked} onRefresh={refreshAll} initialReportId={pendingStaffReportId} initialTab={pendingStaffTab} onInitialReportOpened={clearPendingStaffReport} />
             )}
             </Suspense>
             </>}

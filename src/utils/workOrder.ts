@@ -68,6 +68,8 @@ export function buildWorkOrderHtml({ report, schoolName, origin = "", now = new 
     ["담당", report.assignee || "미지정"],
   ];
   if (report.plannedDate) info.push(["조치 예정일", formatPlannedDate(report.plannedDate)]);
+  if (report.visibility === "private") info.push(["공개 범위", "학교만 보기 — 신고 내용을 학교 밖에 알리지 마세요"]);
+  if (report.source === "inspection") info.push(["들어온 곳", "정기 점검에서 등록"]);
   if (report.recurrence) info.push(["다시 고장", `${report.recurrence.id} 처리 완료 뒤 ${report.recurrence.days}일 만에 다시 신고됨`]);
   if ((report.meTooCount ?? 0) > 0) info.push(["같은 문제를 겪은 학생", `${report.meTooCount}명`]);
   if (report.noise) info.push(["소음 측정", `${formatNoise(report.noise)} · 휴대폰으로 잰 추정치`]);

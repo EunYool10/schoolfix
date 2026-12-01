@@ -233,6 +233,10 @@ export interface SchoolReport {
   resolutionNote?: string | null;
   /** 운영진·교사가 올린 고친 뒤 사진 */
   resolutionPhotos?: ReportPhoto[];
+  /** 공개 범위. "private" 면 학교만 보는 신고 (신고한 학생의 "내 신고" 와 운영진 화면에만 있다) */
+  visibility?: "public" | "private";
+  /** "inspection" 이면 운영진·교사가 정기 점검에서 찾아 등록한 신고 */
+  source?: "inspection" | null;
   reviewedAt?: string | null;
   assignedAt?: string | null;
   scheduledAt?: string | null;
@@ -273,7 +277,7 @@ export interface ReportHistoryEntry {
   actor: "staff" | "teacher" | "reporter" | "system";
   /** 개인 계정 이름 또는 공용 계정 표시. 예전 이력에는 없다. */
   actorName?: string | null;
-  action: "status" | "assignee" | "reply" | "moderation" | "feedback" | "spam" | "delete" | "restore" | "followup" | "verify" | "merge" | "plan" | "photo";
+  action: "status" | "assignee" | "reply" | "moderation" | "feedback" | "spam" | "delete" | "restore" | "followup" | "verify" | "merge" | "plan" | "photo" | "visibility" | "inspection";
   from?: string | null;
   to?: string | null;
 }
@@ -290,6 +294,8 @@ export interface StaffSessionInfo {
   schoolId: string | null;
   /** 개인 계정으로 로그인했는지 (비밀번호를 직접 바꿀 수 있다) */
   hasAccount?: boolean;
+  /** 개인 계정 id (공용 계정이면 null) */
+  accountId?: string | null;
 }
 
 /** GET /api/staff/accounts — 관리자 화면의 계정 목록 */
@@ -368,6 +374,17 @@ export interface StaffReport extends Omit<SchoolReport, "followups"> {
   };
   /** 처리 완료한 지 얼마 안 된 같은 곳의 같은 문제 — 다시 고장 난 곳 (운영진 화면에만) */
   recurrence?: { id: string; title: string; completedAt: string; days: number } | null;
+  /** 운영진·교사끼리만 보는 내부 메모 */
+  staffNotes?: StaffNote[];
+}
+
+export interface StaffNote {
+  id: string;
+  at: string;
+  text: string;
+  actorName: string;
+  actor: "staff" | "teacher";
+  accountId: string | null;
 }
 
 // 학교에서 실제 사용하는 위치 목록 (기본값: 교실)
