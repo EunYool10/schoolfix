@@ -462,7 +462,7 @@ export default function App() {
   if (view === "BOARD" && selectedSchool) {
     return (
       <Suspense fallback={<ScreenLoading />}>
-        <StatusBoardView schoolName={selectedSchool.schoolName} reports={reports} notices={notices} onRefresh={refreshAll} onExit={exitBoard} />
+        <StatusBoardView schoolId={selectedSchool.id} schoolName={selectedSchool.schoolName} reports={reports} notices={notices} onRefresh={refreshAll} onExit={exitBoard} />
       </Suspense>
     );
   }

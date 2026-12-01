@@ -465,7 +465,8 @@ export function securityHeaders() {
     res.setHeader("Referrer-Policy", "strict-origin-when-cross-origin");
     res.setHeader("X-Frame-Options", "DENY");
     // 마이크는 "소음 재기"(소리 크기만 잼, 녹음 안 함)에만 쓰고 이 사이트 안에서만 허용한다. 다른 사이트를 끼워 넣어도 쓸 수 없다.
-    res.setHeader("Permissions-Policy", "geolocation=(), microphone=(self), camera=()");
+    // 위치는 현황판 날씨(약 1km 단위로 줄여 날씨만 받음)에만 쓰고 이 사이트 안에서만 허용한다.
+    res.setHeader("Permissions-Policy", "geolocation=(self), microphone=(self), camera=()");
 
     // CSP: Google Fonts(Pretendard CDN) 와 인라인 스타일을 쓰는 현재 구조에 맞춘다.
     // script-src 에 'unsafe-inline' 을 넣지 않아 XSS 시 스크립트 실행을 막는다.
