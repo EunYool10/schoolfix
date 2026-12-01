@@ -22,6 +22,8 @@
 - **AI 요약** — 접수된 신고 전체에서 드러나는 문제 상황을 간결하게 정리합니다.
 - **PDF 저장 / 인쇄** — 현재 필터가 적용된 목록을 보고서 형태로 내보냅니다.
 - **공개 현황판** — 신고 목록의 "현황판" 또는 `/?view=board&school=학교ID` 를 열면 이번 달 접수 · 고친 곳 · 평균 처리 일수 · 처리 중 건수와 최근 고친 곳(고친 뒤 사진), 지금 고치고 있는 곳(예정일 먼저), 알려진 문제 안내를 큰 글씨로 보여 줍니다. 현관 TV·게시판 모니터용으로 머리글 없이 화면 전체를 쓰고, 주소를 그대로 두어 새로고침해도 유지되며 1분마다 다시 받아옵니다. 공개 목록만 쓰므로 학교만 보는 신고·보류 신고는 세지 않습니다(`src/utils/statusBoard.ts`).
+  - 위쪽에 초까지 나오는 시계와 지금 날씨(기온·날씨·최고·최저·강수 확률·체감 온도)를 보여 줍니다. 날씨는 먼저 학교 주소의 시·군(예: 광명) 기준으로 나오고, 그 화면에서 위치 사용을 허용하면 기기 위치(GPS) 기준으로 바뀝니다. TV 처럼 허용을 누를 사람이 없어도 학교 주소 날씨는 나옵니다.
+  - 날씨는 [Open-Meteo](https://open-meteo.com)(키 없는 공개 API)에서 서버가 대신 받아 10분 동안 메모리에 둡니다(`/api/weather`). 좌표는 약 1km 단위로 줄여서 보내고 저장하지 않습니다. 브라우저는 같은 사이트 주소만 부르므로 CSP `connect-src 'self'` 는 그대로이고, `Permissions-Policy` 는 위치를 이 사이트에서만 허용(`geolocation=(self)`)합니다. 테스트는 `WEATHER_API_URL`·`GEOCODING_API_URL` 로 가짜 서버를 씁니다.
 - **간편 신고 작성** — 작성 진행 표시, 문제 종류 바로 선택, 사진 끌어놓기와 현재 탭 임시저장을 제공합니다. 초안에는 글 내용만 저장되며 사진과 AI 추가 질문 답변은 저장하지 않습니다.
 
 학교별 데이터는 서버 측 [`schools.seed.json`](./schools.seed.json) 카탈로그에서 제공합니다. 학교 현황에 나온 학과 및 학년별 학급 수는 참고 정보로 저장하고, 실제 반 이름·건물명·층·호실은 공식 공개 자료에 없어 선택 목록으로 만들지 않고 신고자가 직접 적도록 했습니다. 기존 신고에는 기본 지원 학교 ID를 읽을 때 연결하며 신고번호와 내용을 초기화하거나 삭제하지 않습니다.
@@ -321,6 +323,7 @@ e2e/                           종단 간 테스트와 Supabase 흉내 서버
 | POST | `/api/staff/reports/:id/resolution-photos?schoolId=...` | 운영진 또는 대상 학교 교사 세션 | 고친 뒤 사진 올리기 (`photos`, 신고당 3장까지, 공개) |
 | DELETE | `/api/staff/reports/:id/resolution-photos/:photoId?schoolId=...` | 운영진 또는 대상 학교 교사 세션 | 고친 뒤 사진 지우기 (저장소에서도 지움) |
 | GET | `/api/schools/:schoolId/notices` | 공개 | 지금 걸려 있는 알려진 문제 안내 (올린 사람 이름 제외) |
+| GET | `/api/weather?lat=..&lon=..` 또는 `?schoolId=..` | 공개 (Rate Limit) | 현황판 날씨 — 기기 위치(약 1km 단위) 또는 학교 주소의 시·군. 10분 캐시 |
 | GET/POST | `/api/staff/notices?schoolId=...` | 운영진 또는 대상 학교 교사 세션 | 안내 목록(끝난 것 포함) / 올리기 (`locationType`(비우면 학교 전체), `place`, `text`, `until`) |
 | DELETE | `/api/staff/notices/:id?schoolId=...` | 운영진 또는 대상 학교 교사 세션 | 안내 내리기 |
 | POST | `/api/staff/push/subscribe` · `/status` · `/unsubscribe` | 개인 계정 세션 | 담당 알림 켜기·상태·끄기 (`subscription` 또는 `endpoint`, 켤 때 `digest`: 아침 요약 받을지). 끌 때 `kept: false` 면 브라우저 구독도 풀어도 됨 |

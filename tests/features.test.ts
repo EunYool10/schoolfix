@@ -16,6 +16,7 @@ import { averageDb, formatNoise, NOISE_LIMITS, noiseLevelLabel, parseNoiseMeasur
 import { appendInspectionLog, cycleLabel, inspectionInputError, inspectionState, type InspectionLog } from "../src/utils/inspections";
 import { buildMorningDigest, type DigestReport } from "../src/utils/digest";
 import { fixedInText, summarizeBoard, type BoardReport } from "../src/utils/statusBoard";
+import { addressPlace, cityFromAddress, describeWeather, roundCoordinates, sameRegion } from "../src/utils/weather";
 import { buildAssignPush, buildDigestPush, buildReportPush, buildVerifyPush, meTooRecipientsFor, recipientsFor, removePushPart, staffRecipientsFor, upsertPushRecord, upsertStaffPushRecord, type PushRecord } from "../server/api/pushNotify";
 import { findRecurrence, samePlace, type RecurrenceCandidate } from "../src/utils/recurrence";
 import { formatPlannedDate, isValidDate, kstToday, plannedDateError, plannedOverdue, shortPlannedDate } from "../src/utils/plannedDate";
@@ -292,6 +293,17 @@ const board = summarizeBoard([
 check("이번 달 접수·고친 곳·평균 일수·처리 중", board.received === 4 && board.fixed === 2 && board.avgDays === 2.5 && board.open === 3, JSON.stringify({ ...board, recentFixed: undefined, working: undefined }));
 check("최근 고친 곳은 최근 완료 순", board.recentFixed.map((r) => r.id).join() === "B,A,C");
 check("고치는 중은 날짜 정해진 것 먼저", board.working.map((r) => r.id).join() === "E,D,F");
+// ---------------------------------------------------------------------------
+console.log("\n[현황판 날씨]");
+check("날씨 코드 이름", describeWeather(0).label === "맑음" && describeWeather(3).kind === "cloudy" && describeWeather(63).label === "비" && describeWeather(75).kind === "snow" && describeWeather(95).kind === "storm" && describeWeather(123).label === "날씨 정보");
+check("좌표는 약 1km 단위로", JSON.stringify(roundCoordinates(37.741234, 127.047891)) === JSON.stringify({ lat: 37.74, lon: 127.05 }) && roundCoordinates("37.5", "127") !== null);
+check("틀린 좌표는 거름", roundCoordinates(91, 0) === null && roundCoordinates(0, 181) === null && roundCoordinates("abc", 1) === null && roundCoordinates(undefined, undefined) === null);
+check("학교 주소 → 도시", cityFromAddress("경기도 의정부시 호국로 1") === "의정부" && cityFromAddress("서울특별시 강남구 테헤란로 1") === "서울" && cityFromAddress("세종특별자치시 한누리대로 1") === "세종" && cityFromAddress("제주특별자치도 제주시 1") === "제주" && cityFromAddress("경상남도 함안군 가야읍") === "함안");
+check("시·군이 없으면 null", cityFromAddress("어딘가 123") === null && cityFromAddress(null) === null);
+const gm = addressPlace("경기도 광명시 기아로 13번 안길 9-9");
+check("지명 검색은 시·군 이름 전체 먼저, 시·도도 함께", gm?.queries.join() === "광명시,광명" && gm.region === "경기도" && addressPlace("서울특별시 강남구 1")?.region === "서울특별시");
+check("시·도가 다르면 같은 이름이라도 안 씀", !sameRegion("전라남도", "경기도") && sameRegion("경기도", "경기도") && sameRegion("경남", "경상남도") && !sameRegion("경상북도", "경상남도") && sameRegion("강원특별자치도", "강원도") && sameRegion("전북특별자치도", "전라북도") && sameRegion("어디든", null));
+
 check("걸린 시간 문구", fixedInText("2026-12-01T00:00:00.000Z", "2026-12-01T05:00:00.000Z") === "당일" && fixedInText("2026-12-01T00:00:00.000Z", "2026-12-02T01:00:00.000Z") === "하루 만에" && fixedInText("2026-12-01T00:00:00.000Z", "2026-12-05T00:00:00.000Z") === "4일 만에");
 
 console.log(`\n${"=".repeat(60)}`);
