@@ -1,11 +1,120 @@
-import { useEffect, useMemo, useState } from "react";
-import { Maximize, X } from "lucide-react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { Cloud, CloudDrizzle, CloudFog, CloudLightning, CloudMoon, CloudRain, CloudSnow, CloudSun, Maximize, Moon, Sun, X } from "lucide-react";
+import type { LucideIcon } from "lucide-react";
 import { STATUS_MAP, type SchoolReport } from "../types";
 import { fixedInText, summarizeBoard } from "../utils/statusBoard";
 import { noticeActive, type PublicNotice } from "../utils/notices";
 import { formatPlannedDate } from "../utils/plannedDate";
+import { describeWeather, roundCoordinates, type WeatherKind, type WeatherNow } from "../utils/weather";
+
+/** 날씨를 다시 받아오는 간격 (서버도 10분 동안 같은 값을 준다) */
+const WEATHER_REFRESH_MS = 15 * 60 * 1000;
+
+const WEATHER_ICON: Record<WeatherKind, [LucideIcon, LucideIcon]> = {
+  clear: [Sun, Moon],
+  partly: [CloudSun, CloudMoon],
+  cloudy: [Cloud, Cloud],
+  fog: [CloudFog, CloudFog],
+  drizzle: [CloudDrizzle, CloudDrizzle],
+  rain: [CloudRain, CloudRain],
+  snow: [CloudSnow, CloudSnow],
+  storm: [CloudLightning, CloudLightning],
+};
+
+/** 초까지 보이는 시계. 매초 정각에 맞춰 바꾼다(현황판 전체를 매초 다시 그리지 않게 따로 둔다). */
+function BoardClock() {
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    let timer = 0;
+    const tick = () => {
+      setNow(Date.now());
+      timer = window.setTimeout(tick, 1000 - (Date.now() % 1000) + 5);
+    };
+    timer = window.setTimeout(tick, 1000 - (Date.now() % 1000) + 5);
+    return () => window.clearTimeout(timer);
+  }, []);
+  const clock = new Date(now);
+  return (
+    <div className="min-w-0 pl-4 sm:pl-8" aria-label="지금 시각">
+      <p className={BIG_LINE}><span className="whitespace-nowrap tabular-nums">{clock.toLocaleTimeString("ko-KR", { hour: "2-digit", minute: "2-digit", second: "2-digit" })}</span></p>
+      <p className={SMALL_LINE}>{clock.toLocaleDateString("ko-KR", { month: "long", day: "numeric", weekday: "long" })}</p>
+    </div>
+  );
+}
+
+/** 날씨·시계가 같은 높이·같은 글씨로 마주 보게 쓰는 두 줄 */
+const BIG_LINE = "flex h-9 items-center gap-1.5 font-display text-xl leading-none sm:h-16 sm:gap-3 sm:text-5xl";
+const SMALL_LINE = "mt-1.5 text-xs leading-snug text-slate-500 sm:mt-2 sm:truncate sm:text-lg";
+
+/**
+ * 날씨 — 먼저 학교 주소의 시·군 날씨를 보여 주고, 이 기기의 위치(GPS)를 허용하면 그 위치 날씨로 바꾼다.
+ * TV 처럼 위치 허용을 누를 사람이 없어도 학교 주소 날씨는 나온다.
+ */
+function BoardWeather({ schoolId }: { schoolId: string }) {
+  const [weather, setWeather] = useState<WeatherNow | null>(null);
+  const [failed, setFailed] = useState(false);
+  const coordsRef = useRef<{ lat: number; lon: number } | null>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    const load = async () => {
+      const coords = coordsRef.current;
+      const query = coords ? `lat=${coords.lat}&lon=${coords.lon}` : `schoolId=${encodeURIComponent(schoolId)}`;
+      try {
+        const res = await fetch(`/api/weather?${query}`);
+        const json = await res.json();
+        if (cancelled) return;
+        if (res.ok && json.ok) { setWeather(json.data); setFailed(false); }
+        else setFailed(true);
+      } catch {
+        if (!cancelled) setFailed(true);
+      }
+    };
+    void load();
+    const timer = window.setInterval(() => void load(), WEATHER_REFRESH_MS);
+    if (typeof navigator !== "undefined" && "geolocation" in navigator) {
+      navigator.geolocation.getCurrentPosition(
+        (position) => {
+          coordsRef.current = roundCoordinates(position.coords.latitude, position.coords.longitude);
+          if (!cancelled && coordsRef.current) void load();
+        },
+        () => undefined, // 허용하지 않았거나 못 잡으면 학교 주소 날씨를 그대로 둔다.
+        { enableHighAccuracy: false, timeout: 15000, maximumAge: 30 * 60 * 1000 },
+      );
+    }
+    return () => { cancelled = true; window.clearInterval(timer); };
+  }, [schoolId]);
+
+  if (!weather) {
+    return (
+      <div className="min-w-0 pr-4 sm:pr-8" aria-label="지금 날씨">
+        <p className={`${BIG_LINE} text-slate-300`}>-<span className="font-sans">°</span></p>
+        <p className={SMALL_LINE}>{failed ? "날씨를 불러오지 못했어요" : "날씨 불러오는 중…"}</p>
+      </div>
+    );
+  }
+  const { label, kind } = describeWeather(weather.code);
+  const Icon = WEATHER_ICON[kind][weather.isDay ? 0 : 1];
+  const detail = [
+    weather.max !== null && weather.min !== null ? `${Math.round(weather.max)}° / ${Math.round(weather.min)}°` : "",
+    weather.rainChance !== null ? `강수 ${Math.round(weather.rainChance)}%` : "",
+    weather.source === "gps" ? "이 화면 위치" : `${weather.place ?? "학교"} 기준`,
+  ].filter(Boolean).join(" · ");
+  return (
+    <div className="min-w-0 pr-4 sm:pr-8" aria-label="지금 날씨">
+      <p className={BIG_LINE} title={weather.apparent !== null ? `체감 ${Math.round(weather.apparent)}°` : undefined}>
+        <Icon className="h-6 w-6 shrink-0 text-slate-700 sm:h-11 sm:w-11" strokeWidth={1.75} aria-hidden="true" />
+        {/* 큰 글씨 글꼴에는 ° 기호가 없어 기본 글꼴로 따로 쓴다 */}
+        <span className="whitespace-nowrap tabular-nums">{Math.round(weather.temperature)}<span className="font-sans font-bold">°</span></span>
+        <span className="whitespace-nowrap font-sans text-sm font-bold sm:text-3xl">{label}</span>
+      </p>
+      <p className={SMALL_LINE}>{detail}</p>
+    </div>
+  );
+}
 
 interface Props {
+  schoolId: string;
   schoolName: string;
   /** 공개 목록 (학교만 보는 신고·보류 신고는 없다) */
   reports: SchoolReport[];
@@ -24,7 +133,8 @@ const place = (r: SchoolReport) => [r.locationType || r.location, r.locationDeta
  * 이번 달 접수·고친 곳·평균 처리 기간과 최근 고친 곳, 지금 고치고 있는 곳, 학교가 알고 있는 문제를 크게 보여 준다.
  * 1분마다 새로 받아오고, 주소(/?view=board&school=…)를 그대로 열어 두면 된다.
  */
-export function StatusBoardView({ schoolName, reports, notices, onRefresh, onExit }: Props) {
+export function StatusBoardView({ schoolId, schoolName, reports, notices, onRefresh, onExit }: Props) {
+  /** 숫자 계산 기준 시각 (이번 달 경계용 — 30초마다면 충분하다. 시계는 BoardClock 이 따로 매초 바꾼다) */
   const [now, setNow] = useState(() => Date.now());
   const [syncedAt, setSyncedAt] = useState(() => Date.now());
 
@@ -38,7 +148,6 @@ export function StatusBoardView({ schoolName, reports, notices, onRefresh, onExi
   const activeNotices = notices.filter((item) => noticeActive(item)).slice(0, 4);
   const host = typeof window !== "undefined" ? window.location.host : "";
   const month = Number(board.month.slice(5));
-  const clock = new Date(now);
 
   const goFullscreen = () => {
     const el = document.documentElement;
@@ -49,7 +158,7 @@ export function StatusBoardView({ schoolName, reports, notices, onRefresh, onExi
   const numbers: Array<[string, string, string]> = [
     [`${month}월에 들어온 신고`, String(board.received), "건"],
     [`${month}월에 고친 곳`, String(board.fixed), "곳"],
-    ["고치는 데 걸린 시간", board.avgDays === null ? "-" : board.avgDays < 1 ? "1일 안" : String(board.avgDays), board.avgDays === null ? "" : board.avgDays < 1 ? "(평균)" : "일 (평균)"],
+    ["고치는 데 걸린 시간", board.avgDays === null ? "-" : board.avgDays < 1 ? "1" : String(board.avgDays), board.avgDays === null ? "" : board.avgDays < 1 ? "일 안 (평균)" : "일 (평균)"],
     ["지금 처리 중", String(board.open), "건"],
   ];
 
@@ -60,15 +169,10 @@ export function StatusBoardView({ schoolName, reports, notices, onRefresh, onExi
           <p className="font-hand text-2xl leading-none text-blue-600">SchoolFix</p>
           <h1 className="mt-2 break-keep font-display text-3xl leading-tight sm:text-5xl">{schoolName} 시설 신고 현황</h1>
         </div>
-        <div className="flex items-start gap-3">
-          <p className="text-right">
-            <span className="block font-display text-3xl tabular-nums sm:text-5xl">{clock.toLocaleTimeString("ko-KR", { hour: "2-digit", minute: "2-digit" })}</span>
-            <span className="text-sm text-slate-500 sm:text-lg">{clock.toLocaleDateString("ko-KR", { month: "long", day: "numeric", weekday: "long" })}</span>
-          </p>
-          <div className="flex flex-col gap-1 print:hidden">
-            <button type="button" onClick={onExit} aria-label="현황판 닫기" className="rounded-lg p-2 text-slate-400 hover:bg-slate-100 hover:text-slate-700"><X className="h-5 w-5" /></button>
-            <button type="button" onClick={goFullscreen} aria-label="전체 화면" className="rounded-lg p-2 text-slate-400 hover:bg-slate-100 hover:text-slate-700"><Maximize className="h-5 w-5" /></button>
-          </div>
+        {/* 날씨와 시계는 같은 두 줄 모양으로 세로줄을 사이에 두고 마주 본다 */}
+        <div className="grid w-full grid-cols-2 divide-x divide-slate-200 sm:w-auto">
+          <BoardWeather schoolId={schoolId} />
+          <BoardClock />
         </div>
       </header>
 
@@ -78,7 +182,7 @@ export function StatusBoardView({ schoolName, reports, notices, onRefresh, onExi
             <dt className="text-sm font-semibold text-slate-500 sm:text-lg">{label}</dt>
             <dd className="mt-1 flex items-baseline gap-1.5">
               <span className="font-display text-5xl tabular-nums sm:text-7xl">{value}</span>
-              <span className="text-base text-slate-500 sm:text-xl">{unit}</span>
+              <span className="whitespace-nowrap text-base text-slate-500 sm:text-xl">{unit}</span>
             </dd>
           </div>
         ))}
@@ -143,7 +247,13 @@ export function StatusBoardView({ schoolName, reports, notices, onRefresh, onExi
 
       <footer className="mt-10 flex flex-wrap items-end justify-between gap-3 border-t border-slate-200 pt-5 text-sm text-slate-500 sm:text-lg">
         <p>고장 난 곳을 보면 휴대폰으로 <strong className="text-slate-900">{host}</strong> 에서 알려 주세요. 이름 없이 익명으로 신고할 수 있어요.</p>
-        <p className="tabular-nums">1분마다 새로고침 · 마지막 {new Date(syncedAt).toLocaleTimeString("ko-KR", { hour: "2-digit", minute: "2-digit" })}</p>
+        <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
+          <p className="tabular-nums">1분마다 새로고침 · 마지막 {new Date(syncedAt).toLocaleTimeString("ko-KR", { hour: "2-digit", minute: "2-digit" })}</p>
+          <span className="flex gap-1 print:hidden">
+            <button type="button" onClick={goFullscreen} className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700"><Maximize className="h-4 w-4" />전체 화면</button>
+            <button type="button" onClick={onExit} className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700"><X className="h-4 w-4" />닫기</button>
+          </span>
+        </div>
       </footer>
     </div>
   );

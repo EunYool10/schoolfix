@@ -523,11 +523,59 @@ async function engagementScenarios(server, ctx, sub) {
   check("다시 완료된 뒤에도 표를 낼 수 있음", (await verify("b", true)).json.verification?.fixed === 1);
 }
 
+/** 현황판 날씨 — 가짜 날씨·지명 서버로 Open-Meteo 응답을 흉내 낸다(실제 인터넷에 기대지 않게). */
+async function weatherScenarios() {
+  section("현황판 날씨");
+  const seen = [];
+  const fake = http.createServer((req, res) => {
+    const url = new URL(req.url, "http://localhost");
+    seen.push(url.pathname + url.search);
+    res.writeHead(200, { "Content-Type": "application/json" });
+    if (url.pathname === "/search") {
+      const name = url.searchParams.get("name");
+      // 실제 지명 검색처럼 "광명" 만으로는 다른 도의 같은 이름 마을이 먼저 나오게 한다.
+      const results = name === "광명시"
+        ? [{ name: "광명시", admin1: "경기도", latitude: 37.47722, longitude: 126.86639 }]
+        : name === "광명" ? [{ name: "광명", admin1: "전라남도", latitude: 34.78761, longitude: 126.98513 }] : [];
+      res.end(JSON.stringify({ results }));
+      return;
+    }
+    res.end(JSON.stringify({
+      current: { time: "2026-12-01T09:00", temperature_2m: 3.46, apparent_temperature: -0.2, weather_code: 61, relative_humidity_2m: 80, wind_speed_10m: 2.3, is_day: 1 },
+      daily: { temperature_2m_max: [6.1], temperature_2m_min: [-1.4], precipitation_probability_max: [70] },
+    }));
+  });
+  await new Promise((resolve) => fake.listen(0, "127.0.0.1", resolve));
+  const base = `http://127.0.0.1:${fake.address().port}`;
+  const server = await startServer({ DATA_DIR: tempDir(), WEATHER_API_URL: `${base}/forecast`, GEOCODING_API_URL: `${base}/search` }, "날씨");
+  try {
+    const { call } = server;
+    const gps = await call("GET", "/api/weather?lat=37.741234&lon=127.047891");
+    check("GPS 위치 날씨", gps.status === 200 && gps.json.data.temperature === 3.5 && gps.json.data.code === 61 && gps.json.data.max === 6.1 && gps.json.data.rainChance === 70 && gps.json.data.source === "gps", JSON.stringify(gps.json));
+    check("좌표는 약 1km 단위로 줄여서 보냄", seen.some((item) => item.includes("latitude=37.74&longitude=127.05")), seen.join(" "));
+    const before = seen.length;
+    await call("GET", "/api/weather?lat=37.7409&lon=127.0501");
+    check("10분 안 같은 곳은 다시 부르지 않음", seen.length === before);
+    check("틀린 좌표는 400", (await call("GET", "/api/weather?lat=91&lon=0")).status === 400 && (await call("GET", "/api/weather?lat=abc")).status === 400);
+    const bySchool = await call("GET", `/api/weather?schoolId=${SCHOOL}`);
+    const cemAddress = (await call("GET", "/api/schools")).json.data.find((school) => school.id === SCHOOL)?.address ?? "";
+    // 창의경영고 주소의 도시가 가짜 지명 서버에 있으면 날씨, 없으면 404 (주소가 바뀌어도 테스트가 깨지지 않게)
+    check("학교 주소 날씨 (위치를 허용하지 않은 화면)", cemAddress.includes("광명") ? bySchool.status === 200 && bySchool.json.data.source === "school" && bySchool.json.data.place === "광명" : bySchool.status === 404, `${cemAddress} ${JSON.stringify(bySchool.json)}`);
+    if (cemAddress.includes("경기도 광명시")) {
+      check("같은 이름의 다른 도 마을이 아니라 경기도 광명시 날씨", seen.some((item) => item.includes(`name=${encodeURIComponent("광명시")}`)) && seen.some((item) => item.includes("latitude=37.48&longitude=126.87")) && !seen.some((item) => item.includes("latitude=34.79")), seen.join(" "));
+    }
+    check("모르는 학교는 404", (await call("GET", "/api/weather?schoolId=nope")).status === 404);
+  } finally {
+    await server.stop();
+    fake.close();
+  }
+}
+
 /** 사진 한 장으로 신고 — 가짜 OpenAI 서버로 AI 답을 흉내 낸다. */
 async function photoDraftScenarios(baseServer) {
   section("사진 한 장으로 신고");
   const policy = (await fetch(baseServer.base)).headers.get("permissions-policy") ?? "";
-  check("소음 재기를 위해 마이크는 이 사이트에서만 허용", policy.includes("microphone=(self)") && policy.includes("camera=()") && policy.includes("geolocation=()"), policy);
+  check("마이크(소음 재기)·위치(현황판 날씨)는 이 사이트에서만 허용", policy.includes("microphone=(self)") && policy.includes("camera=()") && policy.includes("geolocation=(self)"), policy);
   check("AI 키가 없으면 기능 꺼짐", (await baseServer.call("GET", "/api/features")).json.photoDraft === false);
   check("AI 키가 없으면 503", (await baseServer.call("POST", "/api/reports/photo-draft", { schoolId: SCHOOL, photo: PNG })).status === 503);
 
@@ -715,6 +763,7 @@ async function main() {
   if (MODE === "local") {
     const base = await startServer({ DATA_DIR: tempDir() }, "기능 확인");
     try { await photoDraftScenarios(base); } finally { await base.stop(); }
+    await weatherScenarios();
   }
 
   const resetEnv = { ...env, DELETED_PHOTO_RETENTION_DAYS: "0", OWNER_RESET_PASSWORD_HASH: hashes.reset };
