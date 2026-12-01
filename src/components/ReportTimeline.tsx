@@ -1,6 +1,7 @@
 import React from "react";
 import { Clock, Eye, Hammer, CheckCircle2, UserRound, CalendarClock } from "lucide-react";
 import { ReportStatus } from "../types";
+import { shortPlannedDate } from "../utils/plannedDate";
 
 interface ReportTimelineProps {
   status: ReportStatus;
@@ -10,6 +11,8 @@ interface ReportTimelineProps {
   /** 배정된 담당자 이름. 있으면 "담당자 배정" 단계 아래에 보여 준다. */
   assignee?: string | null;
   scheduledAt?: string | null;
+  /** 조치 예정일 "YYYY-MM-DD". 있으면 "조치 예정" 단계 아래에 보여 준다. */
+  plannedDate?: string | null;
   inProgressAt?: string | null;
   completedAt?: string | null;
 }
@@ -21,6 +24,7 @@ export function ReportTimeline({
   assignedAt,
   assignee,
   scheduledAt,
+  plannedDate,
   inProgressAt,
   completedAt,
 }: ReportTimelineProps) {
@@ -111,7 +115,10 @@ export function ReportTimeline({
           const isPassed = idx <= currentLevel;
           const isCurrent = idx === currentLevel;
           const formatted = formatTime(step.timestamp);
-          const assigneeName = step.key === "assigned" && isPassed ? assignee?.trim() : "";
+          // 담당자 이름은 배정 단계 아래에, 조치 예정일은 조치 예정 단계 아래에 (완료 전까지) 보여 준다.
+          const assigneeName = step.key === "assigned" && isPassed
+            ? assignee?.trim()
+            : step.key === "scheduled" && plannedDate && status !== "completed" ? `${shortPlannedDate(plannedDate)} 예정` : "";
 
           return (
             <div

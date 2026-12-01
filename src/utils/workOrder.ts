@@ -3,6 +3,7 @@ import type { ReportPhoto, StaffReport } from "../types";
 import { escapeHtml } from "./reportDocument";
 import { computeSla } from "./sla";
 import { formatNoise } from "./noise";
+import { formatPlannedDate } from "./plannedDate";
 
 /**
  * 신고 한 건의 작업 요청서 (인쇄 / PDF 저장용 독립 HTML).
@@ -66,6 +67,8 @@ export function buildWorkOrderHtml({ report, schoolName, origin = "", now = new 
     ["현재 상태", STATUS_MAP[report.status]?.label ?? report.status],
     ["담당", report.assignee || "미지정"],
   ];
+  if (report.plannedDate) info.push(["조치 예정일", formatPlannedDate(report.plannedDate)]);
+  if (report.recurrence) info.push(["다시 고장", `${report.recurrence.id} 처리 완료 뒤 ${report.recurrence.days}일 만에 다시 신고됨`]);
   if ((report.meTooCount ?? 0) > 0) info.push(["같은 문제를 겪은 학생", `${report.meTooCount}명`]);
   if (report.noise) info.push(["소음 측정", `${formatNoise(report.noise)} · 휴대폰으로 잰 추정치`]);
 

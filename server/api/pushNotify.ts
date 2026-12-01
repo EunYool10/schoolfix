@@ -12,6 +12,7 @@
 
 import crypto from "crypto";
 import webpush from "web-push";
+import { formatPlannedDate } from "../../src/utils/plannedDate";
 
 export interface PushRecord {
   /** 구독 주소의 해시 앞부분. 같은 기기를 다시 등록하면 갱신한다. */
@@ -22,6 +23,11 @@ export interface PushRecord {
   ownerTokenHashes: string[];
   /** 이 기기의 "나도 겪었어요" 해시. 공감한 신고가 처리 완료되면 "진짜 고쳐졌나요?" 를 묻는다. */
   meTooHash?: string | null;
+  /**
+   * 운영진·교사 개인 계정 id. 그 계정이 담당자로 지정되면 이 기기로 알린다.
+   * 같은 브라우저에서 학생 알림도 켰다면 한 기록에 함께 둔다.
+   */
+  staffAccountId?: string | null;
   createdAt: string;
   updatedAt: string;
 }
@@ -111,10 +117,75 @@ export function upsertPushRecord(
     keys: subscription.keys,
     ownerTokenHashes: merged,
     ...(nextMeToo ? { meTooHash: nextMeToo } : {}),
+    // 같은 브라우저에서 켠 운영진 담당 알림은 그대로 둔다.
+    ...(existing?.staffAccountId ? { staffAccountId: existing.staffAccountId } : {}),
     createdAt: existing?.createdAt ?? now,
     updatedAt: now,
   };
   return { list: [record, ...list.filter((item) => item.id !== id)], changed: true };
+}
+
+/** 운영진·교사 기기를 담당 알림에 묶는다. 한 기기는 한 계정에만 묶는다(마지막으로 켠 계정). */
+export function upsertStaffPushRecord(
+  list: PushRecord[],
+  subscription: { endpoint: string; keys: { p256dh: string; auth: string } },
+  accountId: string,
+  now = new Date().toISOString()
+): { list: PushRecord[]; changed: boolean } {
+  const id = pushRecordId(subscription.endpoint);
+  const existing = list.find((record) => record.id === id);
+  if (existing && existing.staffAccountId === accountId && existing.keys.p256dh === subscription.keys.p256dh && existing.keys.auth === subscription.keys.auth) {
+    return { list, changed: false };
+  }
+  const record: PushRecord = {
+    ...(existing ?? { ownerTokenHashes: [] }),
+    id,
+    endpoint: subscription.endpoint,
+    keys: subscription.keys,
+    ownerTokenHashes: existing?.ownerTokenHashes ?? [],
+    staffAccountId: accountId,
+    createdAt: existing?.createdAt ?? now,
+    updatedAt: now,
+  };
+  return { list: [record, ...list.filter((item) => item.id !== id)], changed: true };
+}
+
+/** 학생 알림·담당 알림 중 아무것도 남지 않은 기록인지 */
+function emptyRecord(record: PushRecord): boolean {
+  return record.ownerTokenHashes.length === 0 && !record.meTooHash && !record.staffAccountId;
+}
+
+/**
+ * 한쪽 알림만 끈다. 학생 알림을 꺼도 같은 브라우저의 담당 알림은 남기고, 그 반대도 같다.
+ * kept 가 false 면 이 기기에 남은 알림이 없으니 브라우저 구독까지 풀어도 된다.
+ */
+export function removePushPart(list: PushRecord[], endpoint: string, part: "student" | "staff", accountId: string | null = null): { list: PushRecord[]; changed: boolean; kept: boolean } {
+  const record = list.find((item) => item.endpoint === endpoint);
+  if (!record) return { list, changed: false, kept: false };
+  if (part === "staff" && record.staffAccountId !== accountId) return { list, changed: false, kept: !emptyRecord(record) };
+  const next: PushRecord = part === "student"
+    ? { ...record, ownerTokenHashes: [], meTooHash: null }
+    : { ...record, staffAccountId: null };
+  const kept = !emptyRecord(next);
+  return { list: kept ? list.map((item) => (item.id === record.id ? next : item)) : list.filter((item) => item.id !== record.id), changed: true, kept };
+}
+
+/** 이 계정들에 묶인 기기 */
+export function staffRecipientsFor(list: PushRecord[], accountIds: string[]): PushRecord[] {
+  const ids = new Set(accountIds.filter(Boolean));
+  if (ids.size === 0) return [];
+  return list.filter((record) => record.staffAccountId && ids.has(record.staffAccountId));
+}
+
+/** 담당자로 지정된 운영진·교사에게. 신고 내용은 싣지 않는다(잠금 화면에 보일 수 있다). 누르면 운영진 화면에서 그 신고가 열린다. */
+export function buildAssignPush(report: { id: string; schoolId?: string | null }, assignedBy: string | null, more = 0): PushMessage {
+  const school = report.schoolId ? `&school=${encodeURIComponent(report.schoolId)}` : "";
+  return {
+    title: "신고 담당자로 지정됐어요",
+    body: `${report.id}${more > 0 ? ` 외 ${more}건` : ""}${assignedBy ? ` · 지정: ${assignedBy}` : ""}`,
+    url: `/?view=staff${school}&report=${encodeURIComponent(report.id)}`,
+    tag: `assign-${report.id}`,
+  };
 }
 
 /** 이 신고의 주인인 기기들. 소유 토큰 해시가 하나라도 겹치면 보낸다. */
@@ -158,7 +229,7 @@ const STATUS_LABEL: Record<string, string> = {
  */
 export function buildReportPush(
   report: { id: string; schoolId?: string | null; title?: string | null },
-  change: { status?: { from: string; to: string } | null; reply?: boolean; published?: boolean }
+  change: { status?: { from: string; to: string } | null; reply?: boolean; published?: boolean; planned?: string | null }
 ): PushMessage | null {
   const parts: string[] = [];
   let title = "";
@@ -166,6 +237,10 @@ export function buildReportPush(
     const to = STATUS_LABEL[change.status.to] ?? change.status.to;
     title = change.status.to === "completed" ? "신고한 문제가 처리됐어요" : `신고가 '${to}' 단계로 바뀌었어요`;
     parts.push(change.status.to === "completed" ? "해결됐는지 알려 주세요." : `처리 상태: ${to}`);
+  }
+  if (change.planned) {
+    if (!title) title = "고칠 날짜가 정해졌어요";
+    parts.push(`조치 예정일: ${formatPlannedDate(change.planned)}`);
   }
   if (change.reply) {
     if (!title) title = "학교에서 답변을 남겼어요";
