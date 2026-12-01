@@ -7,6 +7,8 @@ import { ReportTimeline } from "./ReportTimeline";
 import { RiskAnalysisPanel } from "./RiskAnalysisPanel";
 import { PhotoGallery } from "./PhotoGallery";
 import { ReportEngagement } from "./ReportEngagement";
+import { BeforeAfterPhotos } from "./BeforeAfterPhotos";
+import { formatPlannedDate, plannedOverdue } from "../utils/plannedDate";
 
 interface ReportDetailModalProps {
   report: SchoolReport | null;
@@ -115,6 +117,9 @@ export function ReportDetailModal({
               <InfoCell label="문제 종류" value={report.category} />
               <InfoCell label="접수일" value={new Date(report.createdAt).toLocaleDateString("ko-KR")} />
               {report.assignee && <InfoCell label="담당자" value={report.assignee} />}
+              {report.plannedDate && report.status !== "completed" && (
+                <InfoCell label="고칠 예정" value={`${formatPlannedDate(report.plannedDate)}${plannedOverdue(report.plannedDate, report.status) ? " · 예정보다 늦어지고 있어요" : "쯤"}`} />
+              )}
             </dl>
 
             <div className="space-y-1.5">
@@ -151,6 +156,7 @@ export function ReportDetailModal({
               assignedAt={report.assignedAt}
               assignee={report.assignee}
               scheduledAt={report.scheduledAt}
+              plannedDate={report.plannedDate}
               inProgressAt={report.inProgressAt}
               completedAt={report.completedAt}
             />
@@ -163,6 +169,12 @@ export function ReportDetailModal({
                 </div>
               </div>
             )}
+
+            <BeforeAfterPhotos
+              before={report.moderationStatus === "held" ? [] : report.photos ?? []}
+              after={report.resolutionPhotos ?? []}
+              onViewerChange={setIsLightboxOpen}
+            />
 
           </div>
         </div>

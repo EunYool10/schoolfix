@@ -307,11 +307,73 @@ async function mainScenarios(server, storage) {
   dupMine = (await call("POST", "/api/reports/mine", { schoolId: SCHOOL, tokens: [dupOwner] })).json.data;
   check("되살린 신고는 다시 보통 내 신고", dupMine.length === 1 && dupMine[0].id === dupId && !dupMine[0].mergedInto);
 
+  section("담당자 자동완성 · 조치 예정일 · 고친 뒤 사진 · 다시 고장 · 알려진 문제 안내 · 담당 알림");
+  const names = await call("GET", `/api/staff/assignee-names?schoolId=${SCHOOL}`, undefined, ctx.kim);
+  check("담당자 자동완성 — 이 학교를 맡을 수 있는 계정 이름 + 써 온 담당자", names.status === 200 && names.json.accounts.includes("ops 님") && names.json.accounts.includes("kim.t 님") && !names.json.accounts.includes("lee.t 님") && names.json.used.includes("행정실"), JSON.stringify(names.json));
+  check("다른 학교 교사는 자동완성 못 받음", (await call("GET", `/api/staff/assignee-names?schoolId=${SCHOOL}`, undefined, ctx.lee)).status === 401);
+
+  const kstToday = new Date(Date.now() + 9 * 3600 * 1000).toISOString().slice(0, 10);
+  const plusDays = (n) => new Date(Date.parse(`${kstToday}T00:00:00Z`) + n * 86400 * 1000).toISOString().slice(0, 10);
+  const planned = await call("POST", "/api/reports", report({ locationDetail: "본관 4층 미술실 앞", description: "본관 4층 미술실 앞 교실 문 손잡이가 빠졌어요." }));
+  const plannedId = planned.json.data.id;
+  const patchPlan = (plannedDate, extra = {}) => call("PATCH", `/api/staff/reports/${plannedId}?schoolId=${SCHOOL}`, { status: "scheduled", assignee: "시설팀", ...(plannedDate === undefined ? {} : { plannedDate }), ...extra }, ctx.kim);
+  check("조치 예정일 저장 (교사)", (await patchPlan(plusDays(3))).status === 200);
+  let plannedPublic = (await call("GET", `/api/reports/${plannedId}?schoolId=${SCHOOL}`)).json.data;
+  check("조치 예정일은 공개", plannedPublic.plannedDate === plusDays(3), JSON.stringify(plannedPublic.plannedDate));
+  check("지난 날짜·없는 날짜·1년 넘게는 거부", (await patchPlan(plusDays(-1))).status === 400 && (await patchPlan("2026-02-30")).status === 400 && (await patchPlan(plusDays(400))).status === 400);
+  check("예정일을 보내지 않으면 그대로", (await patchPlan(undefined)).status === 200 && (await call("GET", `/api/reports/${plannedId}?schoolId=${SCHOOL}`)).json.data.plannedDate === plusDays(3));
+  const planHistory = (await call("GET", `/api/staff/reports?schoolId=${SCHOOL}`, undefined, ctx.ops)).json.data.find((item) => item.id === plannedId)?.history ?? [];
+  check("예정일은 처리 이력에 남음", planHistory.some((h) => h.action === "plan" && h.to === plusDays(3) && h.actorName === "kim.t 님"));
+  check("빈 값이면 예정일 지움", (await patchPlan("")).status === 200 && (await call("GET", `/api/reports/${plannedId}?schoolId=${SCHOOL}`)).json.data.plannedDate === null);
+
+  const after = await call("POST", `/api/staff/reports/${plannedId}/resolution-photos?schoolId=${SCHOOL}`, { photos: [{ dataUrl: PNG, name: "after.png" }] }, ctx.kim);
+  check("고친 뒤 사진 올리기 (교사)", after.status === 201 && after.json.data.resolutionPhotos?.length === 1, JSON.stringify(after.json).slice(0, 200));
+  plannedPublic = (await call("GET", `/api/reports/${plannedId}?schoolId=${SCHOOL}`)).json.data;
+  const afterUrl = plannedPublic.resolutionPhotos?.[0]?.url;
+  check("고친 뒤 사진은 누구나 봄", Boolean(afterUrl) && (await fetch(server.base + afterUrl)).status === 200);
+  check("고친 뒤 사진은 3장까지", (await call("POST", `/api/staff/reports/${plannedId}/resolution-photos?schoolId=${SCHOOL}`, { photos: [PNG, PNG, PNG].map((dataUrl) => ({ dataUrl, name: "x.png" })) }, ctx.kim)).status === 400);
+  check("다른 학교 교사는 사진 못 올림", (await call("POST", `/api/staff/reports/${plannedId}/resolution-photos?schoolId=${SCHOOL}`, { photos: [{ dataUrl: PNG }] }, ctx.lee)).status === 401);
+  check("학생은 사진 못 올림", (await call("POST", `/api/staff/reports/${plannedId}/resolution-photos?schoolId=${SCHOOL}`, { photos: [{ dataUrl: PNG }] })).status === 401);
+  const removeAfter = await call("DELETE", `/api/staff/reports/${plannedId}/resolution-photos/${afterUrl.replace("/api/photos/", "")}?schoolId=${SCHOOL}`, undefined, ctx.ops);
+  check("고친 뒤 사진 지우기", removeAfter.status === 200 && removeAfter.json.data.resolutionPhotos.length === 0);
+  check("지운 사진은 더 못 봄", (await fetch(server.base + afterUrl)).status === 404);
+
+  const fixedOnce = await call("POST", "/api/reports", report({ locationDetail: "본관 3층 3학년 2반", description: "본관 3층 3학년 2반 교실 창문 잠금장치가 고장났어요." }));
+  await call("PATCH", `/api/staff/reports/${fixedOnce.json.data.id}?schoolId=${SCHOOL}`, { status: "completed", assignee: "시설팀" }, ctx.ops);
+  const brokeAgain = await call("POST", "/api/reports", report({ locationDetail: "3층 3학년 2반 창가", description: "3학년 2반 창문 잠금장치가 또 안 잠겨요." }));
+  const elsewhere = await call("POST", "/api/reports", report({ locationDetail: "별관 1층 1학년 5반", description: "1학년 5반 창문 잠금장치가 고장났어요." }));
+  const recurList = (await call("GET", `/api/staff/reports?schoolId=${SCHOOL}`, undefined, ctx.kim)).json.data;
+  const againRow = recurList.find((item) => item.id === brokeAgain.json.data.id);
+  check("처리 완료 뒤 같은 곳에서 다시 신고 → 다시 고장 표시", againRow?.recurrence?.id === fixedOnce.json.data.id && againRow.recurrence.days === 0, JSON.stringify(againRow?.recurrence));
+  check("다른 곳은 다시 고장 아님", recurList.find((item) => item.id === elsewhere.json.data.id)?.recurrence === null);
+  check("다시 고장 표시는 공개 목록에 없음", !("recurrence" in ((await call("GET", `/api/reports/${brokeAgain.json.data.id}?schoolId=${SCHOOL}`)).json.data)));
+
+  const noticeBody = { locationType: "교실", place: "본관 4층", text: "4층 교실 문 손잡이를 이번 주에 한꺼번에 바꿀 예정이에요.", until: plusDays(7) };
+  const posted = await call("POST", `/api/staff/notices?schoolId=${SCHOOL}`, noticeBody, ctx.kim);
+  check("알려진 문제 안내 올리기 (교사)", posted.status === 201 && posted.json.data.createdBy === "kim.t 님", JSON.stringify(posted.json));
+  const publicNotices = (await call("GET", `/api/schools/${SCHOOL}/notices`)).json.data;
+  check("학생 화면에 안내가 보임 (올린 사람 이름은 빼고)", publicNotices.length === 1 && publicNotices[0].text === noticeBody.text && !("createdBy" in publicNotices[0]));
+  check("다른 학교 안내 목록에는 없음", (await call("GET", `/api/schools/${OTHER_SCHOOL}/notices`)).json.data.length === 0);
+  check("학교 장소 목록에 없는 장소는 거부", (await call("POST", `/api/staff/notices?schoolId=${SCHOOL}`, { ...noticeBody, locationType: "우주정거장" }, ctx.kim)).status === 400);
+  check("끝나는 날이 지났으면 거부", (await call("POST", `/api/staff/notices?schoolId=${SCHOOL}`, { ...noticeBody, until: plusDays(-1) }, ctx.kim)).status === 400);
+  check("다른 학교 교사·학생은 못 올림", (await call("POST", `/api/staff/notices?schoolId=${SCHOOL}`, noticeBody, ctx.lee)).status === 401 && (await call("POST", `/api/staff/notices?schoolId=${SCHOOL}`, noticeBody)).status === 401);
+  check("안내 내리기", (await call("DELETE", `/api/staff/notices/${posted.json.data.id}?schoolId=${SCHOOL}`, undefined, ctx.ops)).status === 200 && (await call("GET", `/api/schools/${SCHOOL}/notices`)).json.data.length === 0);
+
+  const staffSub = { endpoint: "https://fcm.googleapis.com/fcm/send/e2e-staff", keys: { p256dh: "BNcRdreALRFXTkOOUHK1EtK2wtaz5Ry4YfYCA_0QTpQtUbVlUls0VJXg7A8u-Ts1XbjhazAkj7I99e8QcYP7DkM", auth: "tBHItJI5svbpez7KI4CCXg" } };
+  check("공용 계정은 담당 알림 못 켬", (await call("POST", "/api/staff/push/subscribe", { subscription: staffSub }, ctx.master)).status === 403);
+  check("개인 계정으로 담당 알림 켜기", (await call("POST", "/api/staff/push/subscribe", { subscription: staffSub }, ctx.ops)).json.subscribed === true);
+  const pushStatus = (cookie) => call("POST", "/api/staff/push/status", { endpoint: staffSub.endpoint }, cookie);
+  check("내 계정 담당 알림 상태", (await pushStatus(ctx.ops)).json.subscribed === true && (await pushStatus(ctx.kim)).json.subscribed === false);
+  await call("POST", "/api/push/unsubscribe", { endpoint: staffSub.endpoint });
+  check("학생 알림 끄기로는 담당 알림이 꺼지지 않음", (await pushStatus(ctx.ops)).json.subscribed === true);
+  const staffOff = await call("POST", "/api/staff/push/unsubscribe", { endpoint: staffSub.endpoint }, ctx.ops);
+  check("담당 알림 끄기", staffOff.status === 200 && staffOff.json.kept === false && (await pushStatus(ctx.ops)).json.subscribed === false);
+
   section("운영 기록");
   await sleep(300);
   const audit = await call("GET", "/api/staff/audit?limit=500", undefined, ctx.boss);
   const actions = new Set((audit.json.data ?? []).map((entry) => entry.action));
-  for (const action of ["login", "account.create", "owner.designate", "report.approve", "report.delete", "report.restore", "report.purge", "report.spam", "report.merge", "report.bulk", "settings.templates"]) {
+  for (const action of ["login", "account.create", "owner.designate", "report.approve", "report.delete", "report.restore", "report.purge", "report.spam", "report.merge", "report.bulk", "settings.templates", "notice.create", "notice.delete"]) {
     check(`운영 기록: ${action}`, actions.has(action));
   }
   const deleteEntry = (audit.json.data ?? []).find((entry) => entry.action === "report.delete" && entry.target === ctx.r1);

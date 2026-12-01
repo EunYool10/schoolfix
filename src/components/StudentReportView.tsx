@@ -17,6 +17,8 @@ import { UnsavedChangesModal } from "./UnsavedChangesModal";
 import { maskProfanity } from "../security/profanityFilter";
 import { formatBytes, PHOTO_LIMITS, preparePhoto, type PreparedPhoto } from "../utils/imageCompress";
 import { SimilarReportsPanel } from "./SimilarReportsPanel";
+import { KnownIssuesPanel } from "./KnownIssuesPanel";
+import type { PublicNotice } from "../utils/notices";
 
 const REPORT_DRAFT_KEY = "schoolfix_report_draft_session_v2";
 function clearSessionDraft(key: string) {
@@ -94,6 +96,8 @@ interface StudentReportViewProps {
   existingReports?: SchoolReport[];
   onOpenReport?: (report: SchoolReport) => void;
   onReportsChanged?: () => void;
+  /** 학교가 걸어 둔 알려진 문제 안내 — 장소를 고르면 그 장소 안내를 보여 준다. */
+  notices?: PublicNotice[];
 }
 
 /** AI 사전 확인 진행 상태 (§8, §19) */
@@ -124,6 +128,7 @@ export function StudentReportView({
   existingReports = [],
   onOpenReport,
   onReportsChanged,
+  notices = [],
 }: StudentReportViewProps) {
   // Problem fields
   const [title, setTitle] = useState<string>("");
@@ -861,6 +866,7 @@ export function StudentReportView({
             )}
             <p role={locationsError ? "alert" : "status"} className={`mt-1.5 text-[11px] ${locationsError ? "text-rose-700" : "text-slate-500"}`}>{locationsLoading ? "학교별 위치 목록을 불러오는 중…" : locationsError ? `${locationsError} 직접 입력 위치를 이용할 수 있습니다.` : <>공식 확인된 장소 항목 {officialLocationCount}개{locations.length > officialLocationCount ? ` · 확인 필요 ${locations.length - officialLocationCount}개` : ""} · 학교별 정보 기준 {school.verifiedAt} · <a href={school.sourceUrl} target="_blank" rel="noreferrer" className="font-semibold text-blue-700 underline">출처</a></>}</p>
 
+            {location && <KnownIssuesPanel notices={notices} locationType={location} />}
             {location && matchingLocations.length > 0 && <div className="mt-4">
               <label htmlFor="field-verified-location" className="mb-1 block text-xs font-semibold text-slate-700">세부 장소 목록 <span className="font-normal text-slate-500">(선택)</span></label>
               <select id="field-verified-location" value={locationId} onChange={(e) => { setLocationId(e.target.value); if (e.target.value) setLocationDetail(""); clearFieldError("location"); }} className="h-11 w-full rounded-lg border border-slate-300 bg-white px-3.5 text-sm"><option value="">목록에서 선택하거나 아래에 직접 입력</option>{matchingLocations.map((item) => <option key={item.id} value={item.id}>{item.name}{item.count ? ` (${item.count}실)` : ""}{item.verificationStatus === "official" ? " · 공식 확인" : " · 확인 필요"}</option>)}</select>

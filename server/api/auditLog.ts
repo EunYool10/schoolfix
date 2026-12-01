@@ -12,7 +12,8 @@ export type AuditAction =
   | "owner.designate" | "owner.transfer" | "owner.reset"
   | "report.delete" | "report.spam" | "report.reject" | "report.approve" | "report.restore" | "report.purge" | "report.merge" | "report.bulk"
   | "backup.create" | "backup.auto" | "backup.download" | "backup.restore"
-  | "school.register" | "school.stop" | "device.unblock" | "settings.notifications" | "settings.templates";
+  | "school.register" | "school.stop" | "device.unblock" | "settings.notifications" | "settings.templates"
+  | "notice.create" | "notice.delete";
 
 export const AUDIT_LABEL: Record<AuditAction, string> = {
   login: "로그인",
@@ -43,6 +44,8 @@ export const AUDIT_LABEL: Record<AuditAction, string> = {
   "device.unblock": "검토 대상 기기 해제",
   "settings.notifications": "알림 설정 변경",
   "settings.templates": "자주 쓰는 문구 변경",
+  "notice.create": "알려진 문제 안내 올림",
+  "notice.delete": "알려진 문제 안내 내림",
 };
 
 export type AuditCategory = "login" | "account" | "report" | "backup" | "etc";
