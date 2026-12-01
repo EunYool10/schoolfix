@@ -1,10 +1,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { FormEvent } from "react";
-import { ArchiveRestore, BarChart3, Ban, Bell, BellOff, BellRing, DatabaseBackup, Download, Inbox, KeyRound, Loader2, LogOut, Megaphone, MessageSquareText, RefreshCw, School as SchoolIcon, ScrollText, Search, ShieldCheck, UserCog } from "lucide-react";
+import { ArchiveRestore, BarChart3, Ban, Bell, BellOff, BellRing, ClipboardCheck, DatabaseBackup, Download, Inbox, KeyRound, Loader2, LogOut, Megaphone, MessageSquareText, RefreshCw, School as SchoolIcon, ScrollText, Search, ShieldCheck, UserCog } from "lucide-react";
 import { RISK_LEVEL_MAP, STATUS_MAP, type SchoolReport, type StaffReport, type StaffSessionInfo } from "../types";
 import { computeSla, slaLabel } from "../utils/sla";
 import { preparePhoto } from "../utils/imageCompress";
-import { disableStaffPush, enableStaffPush, staffPushStatus } from "../utils/push";
+import { disableStaffPush, enableStaffPush, previewDigest, setStaffDigest, staffPushStatus } from "../utils/push";
+import { StaffInspectionsPanel } from "./StaffInspectionsPanel";
 import { StaffStatsPanel } from "./StaffStatsPanel";
 import { NotificationSettingsPanel } from "./NotificationSettingsPanel";
 import { StaffReportDrawer, StaffReportListHeader, StaffReportRow, type Freshness, type ReplyTemplate } from "./StaffReportPanel";
@@ -33,6 +34,8 @@ interface StaffPortalProps {
   onRefresh: () => void;
   /** 담당 알림을 누르고 들어왔을 때 열 신고 */
   initialReportId?: string | null;
+  /** 아침 요약을 누르고 들어왔을 때 열 탭 ("mine") */
+  initialTab?: string | null;
   onInitialReportOpened?: () => void;
 }
 
@@ -70,7 +73,7 @@ interface BlockedDevice {
   createdAt: string;
 }
 
-type Section = "reports" | "stats" | "notices" | "applications" | "blocked" | "notifications" | "templates" | "accounts" | "deleted" | "audit" | "backup";
+type Section = "reports" | "stats" | "inspections" | "notices" | "applications" | "blocked" | "notifications" | "templates" | "accounts" | "deleted" | "audit" | "backup";
 
 /**
  * 신고 관리 위쪽 탭 — statusFilter 값과 같다. "open" 은 공개된 신고 중 아직 처리 완료가 아닌 것.
@@ -100,7 +103,7 @@ function suggestSchoolId(website: string): string {
   }
 }
 
-export function StaffPortal({ schoolId, schoolName, reports, onRefresh, initialReportId, onInitialReportOpened }: StaffPortalProps) {
+export function StaffPortal({ schoolId, schoolName, reports, onRefresh, initialReportId, initialTab, onInitialReportOpened }: StaffPortalProps) {
   const [authenticated, setAuthenticated] = useState(false);
   const [role, setRole] = useState<"staff" | "teacher">("staff");
   const [loginRole, setLoginRole] = useState<"staff" | "teacher">("staff");
@@ -125,7 +128,10 @@ export function StaffPortal({ schoolId, schoolName, reports, onRefresh, initialR
   /** 담당자 칸 자동완성 — 개인 계정 이름과 이 학교에서 써 온 담당자 */
   const [assigneeNames, setAssigneeNames] = useState<{ accounts: string[]; used: string[] }>({ accounts: [], used: [] });
   /** 이 브라우저의 담당 알림 — null 이면 쓸 수 없는 환경(알림 미설정·지원 안 함) */
-  const [staffPush, setStaffPush] = useState<boolean | null>(null);
+  const [staffPush, setStaffPush] = useState<{ on: boolean; digest: boolean } | null>(null);
+  const [noteBusy, setNoteBusy] = useState(false);
+  /** 정기 점검에서 오늘 점검할 곳 수 (메뉴에 숫자로 보여 준다) */
+  const [inspectionsDue, setInspectionsDue] = useState(0);
   const [staffPushBusy, setStaffPushBusy] = useState(false);
   const [photoBusy, setPhotoBusy] = useState(false);
   const [busyId, setBusyId] = useState<string | null>(null);
@@ -363,6 +369,14 @@ export function StaffPortal({ schoolId, schoolName, reports, onRefresh, initialR
     }).catch(() => undefined);
   }, [authenticated, role]);
 
+  // 정기 점검 — 메뉴에 오늘 점검할 곳 수를 보여 주려고 로그인할 때 한 번 받아 둔다.
+  useEffect(() => {
+    if (!authenticated) return;
+    fetch(`/api/staff/inspections?schoolId=${encodeURIComponent(schoolId)}`).then((res) => res.json()).then((json) => {
+      if (json.ok && Array.isArray(json.data)) setInspectionsDue(json.data.filter((item: { state?: string }) => item.state === "due").length);
+    }).catch(() => undefined);
+  }, [authenticated, role, schoolId]);
+
   // 담당자 칸 자동완성 — 신고 목록을 다시 받을 때 함께 새로 받는다(새로 적은 담당자도 목록에 오르게).
   const refreshAssigneeNames = useCallback(() => {
     fetch(`/api/staff/assignee-names?schoolId=${encodeURIComponent(schoolId)}`).then((res) => res.json()).then((json) => {
@@ -382,16 +396,35 @@ export function StaffPortal({ schoolId, schoolName, reports, onRefresh, initialR
   const toggleStaffPush = async () => {
     setStaffPushBusy(true); setError(""); setNotice("");
     try {
-      if (staffPush) {
+      if (staffPush?.on) {
         await disableStaffPush();
-        setStaffPush(false);
-        setNotice("이 기기의 담당 알림을 껐습니다.");
+        setStaffPush({ on: false, digest: false });
+        setNotice("이 기기의 담당 알림과 아침 요약을 껐습니다.");
       } else {
         await enableStaffPush();
-        setStaffPush(true);
-        setNotice(`이 기기에서 담당 알림을 받습니다. 담당자 칸에 '${myName}'(으)로 지정되면 알림이 옵니다.`);
+        setStaffPush({ on: true, digest: true });
+        setNotice(`이 기기에서 담당 알림을 받습니다. 담당자 칸에 '${myName}'(으)로 지정되면 알림이 오고, 매일 아침 8시쯤 오늘 할 일 요약도 옵니다.`);
       }
     } catch (err) { setError(err instanceof Error ? err.message : "알림을 설정하지 못했습니다."); }
+    finally { setStaffPushBusy(false); }
+  };
+
+  const toggleDigest = async (on: boolean) => {
+    setStaffPushBusy(true); setError(""); setNotice("");
+    try {
+      await setStaffDigest(on);
+      setStaffPush({ on: true, digest: on });
+      setNotice(on ? "매일 아침 8시쯤 오늘 할 일 요약을 받습니다." : "아침 요약을 껐습니다. 담당 알림은 그대로 받습니다.");
+    } catch (err) { setError(err instanceof Error ? err.message : "아침 요약 설정을 바꾸지 못했습니다."); }
+    finally { setStaffPushBusy(false); }
+  };
+
+  const tryDigest = async () => {
+    setStaffPushBusy(true); setError(""); setNotice("");
+    try {
+      const { text, sent } = await previewDigest();
+      setNotice(text ? `지금 요약: ${text}${sent ? ` — 이 계정의 기기 ${sent}곳으로 보냈습니다.` : ""}` : "지금은 요약할 일이 없습니다. (내 담당·담당자 없는 신고·점검할 곳이 모두 0)");
+    } catch (err) { setError(err instanceof Error ? err.message : "요약을 만들지 못했습니다."); }
     finally { setStaffPushBusy(false); }
   };
 
@@ -406,6 +439,14 @@ export function StaffPortal({ schoolId, schoolName, reports, onRefresh, initialR
     }
     onInitialReportOpened?.();
   }, [initialReportId, staffReports, openReport, onInitialReportOpened]);
+
+  // 아침 요약을 누르고 들어왔으면 "내 담당" 탭을 연다.
+  useEffect(() => {
+    if (!initialTab || !staffReports) return;
+    setActiveSection("reports");
+    if (initialTab === "mine" && myName) setStatusFilter("mine");
+    onInitialReportOpened?.();
+  }, [initialTab, staffReports, myName, onInitialReportOpened]);
 
   const afterChange = async () => {
     await refreshStaffReports();
@@ -428,6 +469,47 @@ export function StaffPortal({ schoolId, schoolName, reports, onRefresh, initialR
       await afterChange();
     } catch (err) { setError(err instanceof Error ? err.message : "사진을 올리지 못했습니다."); }
     finally { setPhotoBusy(false); }
+  };
+
+  /** 공개된 신고를 학교만 보기로 돌린다 (반대로는 못 돌린다). */
+  const makePrivate = async (report: StaffReport) => {
+    if (!window.confirm(`${report.id} 신고를 학교만 보기로 바꿀까요?\n공개 목록·통계·AI 요약에서 빠지고, 신고한 학생과 운영진·교사만 봅니다. 다시 공개로 돌릴 수는 없습니다.`)) return;
+    setBusyId(report.id); setError(""); setNotice("");
+    try {
+      const res = await fetch(`/api/staff/reports/${encodeURIComponent(report.id)}/make-private?schoolId=${encodeURIComponent(schoolId)}`, { method: "POST" });
+      const json = await res.json();
+      if (!res.ok || !json.ok) throw new Error(json.error || "공개 범위를 바꾸지 못했습니다.");
+      setNotice(`${report.id} 신고를 학교만 보기로 바꿨습니다.`);
+      await afterChange();
+    } catch (err) { setError(err instanceof Error ? err.message : "공개 범위를 바꾸지 못했습니다."); }
+    finally { setBusyId(null); }
+  };
+
+  /** 내부 메모 — 학생에게는 보이지 않는다. 목록을 다시 받지 않고 돌아온 신고만 바꿔 끼운다. */
+  const replaceStaffReport = (updated: StaffReport) => setStaffReports((current) => current ? current.map((item) => (item.id === updated.id ? updated : item)) : current);
+  const addNote = async (report: StaffReport, text: string): Promise<boolean> => {
+    setNoteBusy(true); setError(""); setNotice("");
+    try {
+      const res = await fetch(`/api/staff/reports/${encodeURIComponent(report.id)}/notes?schoolId=${encodeURIComponent(schoolId)}`, {
+        method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ text }),
+      });
+      const json = await res.json();
+      if (!res.ok || !json.ok) throw new Error(json.error || "메모를 저장하지 못했습니다.");
+      replaceStaffReport(json.data);
+      return true;
+    } catch (err) { setError(err instanceof Error ? err.message : "메모를 저장하지 못했습니다."); return false; }
+    finally { setNoteBusy(false); }
+  };
+  const deleteNote = async (report: StaffReport, noteId: string) => {
+    if (!window.confirm("이 메모를 지울까요?")) return;
+    setNoteBusy(true); setError(""); setNotice("");
+    try {
+      const res = await fetch(`/api/staff/reports/${encodeURIComponent(report.id)}/notes/${encodeURIComponent(noteId)}?schoolId=${encodeURIComponent(schoolId)}`, { method: "DELETE" });
+      const json = await res.json();
+      if (!res.ok || !json.ok) throw new Error(json.error || "메모를 지우지 못했습니다.");
+      replaceStaffReport(json.data);
+    } catch (err) { setError(err instanceof Error ? err.message : "메모를 지우지 못했습니다."); }
+    finally { setNoteBusy(false); }
   };
 
   const deleteResolutionPhoto = async (report: StaffReport, url: string) => {
@@ -729,15 +811,26 @@ export function StaffPortal({ schoolId, schoolName, reports, onRefresh, initialR
             <button type="button" onClick={logout} className="inline-flex items-center gap-1.5 text-slate-600 hover:text-slate-900"><LogOut className="h-3.5 w-3.5" />로그아웃</button>
           </div>
           {staffPush !== null && (
-            <button type="button" onClick={() => void toggleStaffPush()} disabled={staffPushBusy} aria-pressed={staffPush} title="담당자 칸에 내 이름이 지정되면 이 기기로 알림을 받아요" className={`mt-2 inline-flex items-center gap-1.5 text-sm ${staffPush ? "font-semibold text-blue-700" : "text-slate-600"} hover:text-slate-900 disabled:opacity-50`}>
-              {staffPushBusy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : staffPush ? <Bell className="h-3.5 w-3.5" /> : <BellOff className="h-3.5 w-3.5" />}
-              {staffPush ? "담당 알림 받는 중" : "담당 알림 켜기"}
-            </button>
+            <div className="mt-2 space-y-1.5 text-sm">
+              <button type="button" onClick={() => void toggleStaffPush()} disabled={staffPushBusy} aria-pressed={staffPush.on} title="담당자 칸에 내 이름이 지정되면 이 기기로 알림을 받아요" className={`inline-flex items-center gap-1.5 ${staffPush.on ? "font-semibold text-blue-700" : "text-slate-600"} hover:text-slate-900 disabled:opacity-50`}>
+                {staffPushBusy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : staffPush.on ? <Bell className="h-3.5 w-3.5" /> : <BellOff className="h-3.5 w-3.5" />}
+                {staffPush.on ? "담당 알림 받는 중" : "담당 알림 켜기"}
+              </button>
+              {staffPush.on && (
+                <div className="flex flex-wrap items-center gap-x-3 gap-y-1 pl-5 text-xs text-slate-600">
+                  <label className="inline-flex cursor-pointer items-center gap-1.5">
+                    <input type="checkbox" checked={staffPush.digest} disabled={staffPushBusy} onChange={(event) => void toggleDigest(event.target.checked)} className="h-3.5 w-3.5 accent-blue-600" />아침 요약도 받기
+                  </label>
+                  <button type="button" onClick={() => void tryDigest()} disabled={staffPushBusy} className="font-semibold text-blue-700 hover:underline disabled:opacity-50">지금 받아 보기</button>
+                </div>
+              )}
+            </div>
           )}
         </div>
         <nav aria-label="운영진 메뉴" className="-mx-1 mt-3 flex gap-1 overflow-x-auto px-1 pb-1 lg:mx-0 lg:flex-col lg:overflow-visible lg:px-0">
           {sectionButton("reports", "신고 관리", ShieldCheck, fresh.size > 0 ? fresh.size : undefined, true)}
           {sectionButton("stats", "월별 통계", BarChart3)}
+          {sectionButton("inspections", "정기 점검", ClipboardCheck, inspectionsDue, true)}
           {sectionButton("notices", "알려진 문제 안내", Megaphone)}
           {role === "staff" && sectionButton("applications", "학교 신청", Inbox, schoolApplications.filter((item) => item.status === "new").length, true)}
           {role === "staff" && sectionButton("blocked", "검토 대상 기기", Ban, blockedDevices.length)}
@@ -758,6 +851,9 @@ export function StaffPortal({ schoolId, schoolName, reports, onRefresh, initialR
 
       {activeSection === "stats" && <SectionTitle title="월별 통계" />}
       {activeSection === "stats" && <StaffStatsPanel schoolId={schoolId} schoolName={schoolName} reports={displayedReports} canNotify={role === "staff"} />}
+
+      {activeSection === "inspections" && <SectionTitle title="정기 점검" />}
+      {activeSection === "inspections" && <StaffInspectionsPanel schoolId={schoolId} onDueCount={setInspectionsDue} onReportCreated={(id) => { void afterChange().then(() => { setActiveSection("reports"); openReport(id); }); }} />}
 
       {activeSection === "notices" && <SectionTitle title="알려진 문제 안내" />}
       {activeSection === "notices" && <StaffNoticesPanel schoolId={schoolId} onChanged={onRefresh} />}
@@ -917,8 +1013,16 @@ export function StaffPortal({ schoolId, schoolName, reports, onRefresh, initialR
           onDelete={(event) => void deleteReport(event, selectedReport)}
           onPrint={() => printWorkOrder(selectedReport)}
           templates={templates}
-          mergeCandidates={displayedReports}
+          mergeCandidates={displayedReports.filter((item) => item.visibility !== "private")}
           onMerge={(targetId) => void mergeReport(selectedReport, targetId)}
+          onMakePrivate={() => void makePrivate(selectedReport)}
+          notes={{
+            busy: noteBusy,
+            myAccountId: sessionInfo?.accountId ?? null,
+            isAdmin,
+            onAdd: (text) => addNote(selectedReport, text),
+            onDelete: (noteId) => void deleteNote(selectedReport, noteId),
+          }}
           onOpenReport={openReport}
           assigneeListId={ASSIGNEE_LIST_ID}
           myName={myName}

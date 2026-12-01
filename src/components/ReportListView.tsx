@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from "react";
-import { Search, Sparkles, Printer, RefreshCw, X, Loader2 } from "lucide-react";
+import { Search, Sparkles, Printer, RefreshCw, X, Loader2, MonitorPlay, EyeOff } from "lucide-react";
 import {
   SchoolReport,
   AiSummaryResponse,
@@ -47,6 +47,8 @@ interface ReportListViewProps {
   schoolName?: string;
   /** 학교가 걸어 둔 알려진 문제 안내 */
   notices?: PublicNotice[];
+  /** 공개 현황판 열기 */
+  onOpenBoard?: () => void;
 }
 
 const RISK_OPTIONS: RiskLevel[] = ["긴급", "높음", "중간", "낮음"];
@@ -66,6 +68,7 @@ export function ReportListView({
   onRecoverReport,
   schoolName,
   notices = [],
+  onOpenBoard,
 }: ReportListViewProps) {
   const [tab, setTab] = useState<ReportTab>(initialTab);
 
@@ -296,6 +299,17 @@ export function ReportListView({
             <Printer className="h-4 w-4 text-slate-500" />
             <span>PDF·인쇄</span>
           </button>
+          {onOpenBoard && (
+            <button
+              type="button"
+              onClick={onOpenBoard}
+              title="현관 TV·게시판에 띄워 두는 큰 화면"
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-slate-300 bg-white text-sm font-semibold text-slate-800 hover:border-slate-400 transition cursor-pointer"
+            >
+              <MonitorPlay className="h-4 w-4 text-slate-500" />
+              <span>현황판</span>
+            </button>
+          )}
           <button
             type="button"
             onClick={onRefresh}
@@ -487,6 +501,8 @@ export function ReportListView({
                       <RiskChip level={r.riskLevel ?? null} score={r.riskScore} />
                       {r.isMine && <span className="font-semibold text-blue-700">내 신고</span>}
                       {r.mergedInto && <span className="font-semibold text-slate-600">다른 신고와 합쳐짐</span>}
+                      {r.visibility === "private" && <span className="inline-flex items-center gap-1 font-semibold text-slate-600"><EyeOff className="h-3 w-3" />학교만 보기</span>}
+                      {r.source === "inspection" && <span className="font-semibold text-teal-700">학교 점검에서 찾음</span>}
                       {r.plannedDate && r.status !== "completed" && <span className="font-semibold text-cyan-800">{shortPlannedDate(r.plannedDate)} 고칠 예정</span>}
                       {(r.resolutionPhotos?.length ?? 0) > 0 && <span className="font-semibold text-emerald-700">고친 뒤 사진</span>}
                       {(r.meTooCount ?? 0) > 0 && <span className="font-semibold text-rose-600">나도 겪었어요 {r.meTooCount}</span>}

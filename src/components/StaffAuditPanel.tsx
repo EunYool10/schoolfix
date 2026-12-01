@@ -34,6 +34,10 @@ const ACTION_LABEL: Record<string, string> = {
   "settings.templates": "자주 쓰는 문구 변경",
   "notice.create": "알려진 문제 안내 올림",
   "notice.delete": "알려진 문제 안내 내림",
+  "report.private": "신고를 학교만 보기로 바꿈",
+  "inspection.create": "정기 점검 항목 만듦",
+  "inspection.update": "정기 점검 항목 바꿈",
+  "inspection.delete": "정기 점검 항목 지움",
 };
 const ROLE_LABEL: Record<string, string> = { owner: "총괄", admin: "관리자", staff: "운영진", teacher: "교사" };
 const CATEGORIES: Array<[string, string]> = [["all", "전체"], ["report", "신고 삭제·복구"], ["account", "계정·총괄"], ["backup", "백업"], ["login", "로그인"], ["etc", "기타"]];

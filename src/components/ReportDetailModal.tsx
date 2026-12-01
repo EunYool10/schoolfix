@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from "react";
-import { X, Volume2 } from "lucide-react";
+import { X, Volume2, EyeOff } from "lucide-react";
 import { SchoolReport, STATUS_MAP } from "../types";
 import { loadRecoveryCodes } from "../utils/clientTokens";
 import { formatNoise, noiseLevelLabel } from "../utils/noise";
@@ -110,6 +110,15 @@ export function ReportDetailModal({
                 같은 문제를 먼저 신고한 <strong>{report.mergedInto.title || report.mergedInto.id}</strong>와 합쳐졌어요. 아래 처리 상황은 그 신고를 따라가요.
                 {onOpenReport && <button type="button" onClick={() => onOpenReport(report.mergedInto!.id)} className="ml-1.5 font-bold text-blue-700 underline underline-offset-2">그 신고 보기</button>}
               </p>
+            )}
+            {report.visibility === "private" && (
+              <p className="flex items-start gap-2 rounded-xl border border-slate-200 bg-slate-50 px-4 py-3 text-sm leading-relaxed text-slate-700">
+                <EyeOff className="mt-0.5 h-4 w-4 shrink-0 text-slate-500" />
+                <span><strong>학교만 보는 신고예요.</strong> 신고 목록·통계에 나오지 않고, 담당 선생님·운영진과 이 기기에서만 볼 수 있어요.</span>
+              </p>
+            )}
+            {report.source === "inspection" && (
+              <p className="text-sm font-semibold text-teal-800">학교가 정기 점검에서 찾아 등록한 문제예요.</p>
             )}
             <dl className="grid grid-cols-[5rem_minmax(0,1fr)] gap-x-3 gap-y-2 text-sm">
               <InfoCell label="학교" value={report.schoolName || ""} />
