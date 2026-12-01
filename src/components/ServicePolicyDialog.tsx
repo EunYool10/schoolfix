@@ -491,7 +491,7 @@ const PRIVACY_SECTIONS: DocSection[] = [
         [<><strong>OpenAI</strong><br />(OpenAI OpCo, LLC)</>, "아래 ‘OpenAI로 보내는 정보’ 표 참고", "추가 질문, 위험도 분류, 안전성 검사, AI 요약 (운영자가 API 키를 설정한 경우)", "미국 등 · privacy@openai.com"],
         [<><strong>Discord</strong><br />(Discord Inc.)</>, "아래 ‘운영진 알림으로 보내는 정보’ 표 참고", "운영진 알림 (운영자가 웹훅을 연결하고 알림을 켠 경우)", "미국 등 · discord.com/privacy"],
         [<><strong>브라우저 푸시 서비스</strong><br />(Google·Apple·Mozilla·Microsoft)</>, "암호화된 알림 내용(접수번호와 바뀐 상태)과 구독 주소. 내용은 이용자 브라우저만 풀 수 있음", "학생 알림 전달 (이용자가 ‘알림 켜기’를 누른 경우)", "이용자 브라우저 제조사가 정한 국가 · 각 사 개인정보 처리방침"],
-        [<><strong>Open-Meteo</strong><br />(Open-Meteo.com)</>, "학교 주소의 시·군 이름, 또는 현황판 화면에서 위치 사용을 허용한 경우 그 기기의 대략 위치(약 1km 단위로 줄인 좌표). 서버가 대신 요청하므로 이용자 IP는 전달되지 않음", "현황판 날씨 표시 (현황판을 연 경우). 결과는 서버 메모리에 10분만 두고 저장하지 않음", "유럽(스위스·독일 등) · open-meteo.com/en/terms"],
+        [<><strong>Open-Meteo</strong><br />(Open-Meteo.com)<br />막히면 met.no(노르웨이 기상청)·OpenStreetMap</>, "학교 주소의 시·군 이름, 또는 현황판 화면에서 위치 사용을 허용한 경우 그 기기의 대략 위치(약 1km 단위로 줄인 좌표). 서버가 대신 요청하므로 이용자 IP는 전달되지 않음", "현황판 날씨 표시 (현황판을 연 경우). 결과는 서버 메모리에 10분만 두고 저장하지 않음", "유럽(스위스·독일 등) · open-meteo.com/en/terms"],
       ]} />
       <p className="pt-2 font-bold text-slate-900">OpenAI로 보내는 정보</p>
       <Table head={["기능", "언제", "보내는 정보"]} rows={[
