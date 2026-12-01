@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import type { FormEvent } from "react";
-import { Ban, Check, ChevronDown, ChevronUp, Clock, Combine, HandHeart, History, ImagePlus, Loader2, MessageSquarePlus, Printer, Repeat, Save, ShieldAlert, Trash2, UserCheck, Volume2, X } from "lucide-react";
+import { Ban, Check, ChevronDown, ChevronUp, Clock, Combine, EyeOff, HandHeart, History, ImagePlus, Loader2, MessageSquarePlus, NotebookPen, Printer, Repeat, Save, ShieldAlert, Trash2, UserCheck, Volume2, X } from "lucide-react";
 import { RISK_LEVEL_MAP, STATUS_MAP, type ReportHistoryEntry, type StaffReport } from "../types";
 import { computeSla, slaLabel, type SlaState } from "../utils/sla";
 import { formatNoise } from "../utils/noise";
@@ -45,6 +45,8 @@ function describeHistory(entry: ReportHistoryEntry): string {
     case "merge": return `중복 신고 합침 — ${entry.from ?? "-"} → ${entry.to ?? "-"}`;
     case "plan": return entry.to ? `조치 예정일 ${entry.from ? `${shortPlannedDate(entry.from)} → ` : ""}${formatPlannedDate(entry.to)}` : "조치 예정일 지움";
     case "photo": return entry.to ?? "고친 뒤 사진";
+    case "visibility": return `공개 범위 ${entry.from ?? "공개"} → ${entry.to ?? "학교만 보기"}`;
+    case "inspection": return entry.to ?? "정기 점검에서 등록";
     default: return entry.action;
   }
 }
@@ -131,6 +133,8 @@ export function StaffReportRow({ report, fresh, selected, onOpen, checked, onChe
             {fresh === "new" && <span className="shrink-0 text-xs font-bold text-blue-700">새 신고</span>}
             {fresh === "followup" && <span className="shrink-0 text-xs font-bold text-indigo-700">새 추가 설명</span>}
             {report.recurrence && report.status !== "completed" && <span className="inline-flex shrink-0 items-center gap-0.5 text-xs font-bold text-rose-700" title={`${report.recurrence.id}를 처리 완료한 뒤 ${report.recurrence.days}일 만에 같은 곳에서 다시 신고됐어요`}><Repeat className="h-3 w-3" />다시 고장</span>}
+            {report.visibility === "private" && <span className="inline-flex shrink-0 items-center gap-0.5 text-xs font-bold text-slate-600" title="학교만 보는 신고 — 공개 목록에 없어요"><EyeOff className="h-3 w-3" />학교만</span>}
+            {report.source === "inspection" && <span className="shrink-0 text-xs font-bold text-teal-700" title="정기 점검에서 찾아 등록한 신고">점검</span>}
             <span className="truncate text-[15px] font-bold text-slate-900">{report.title || "시설 문제 신고"}</span>
           </span>
           <span className="mt-0.5 flex min-w-0 items-center gap-x-2 text-[13px] text-slate-500">
@@ -138,6 +142,7 @@ export function StaffReportRow({ report, fresh, selected, onOpen, checked, onChe
             <span className="truncate">{reportPlace(report)} · {report.category}</span>
             {(report.meTooCount ?? 0) > 0 && <span className="inline-flex shrink-0 items-center gap-0.5 font-semibold text-rose-600" title="나도 겪었어요"><HandHeart className="h-3 w-3" />{report.meTooCount}</span>}
             {followups > 0 && <span className="inline-flex shrink-0 items-center gap-0.5 font-semibold text-indigo-700" title="학생이 덧붙인 설명"><MessageSquarePlus className="h-3 w-3" />{followups}</span>}
+            {(report.staffNotes?.length ?? 0) > 0 && <span className="inline-flex shrink-0 items-center gap-0.5 font-semibold text-slate-600" title="내부 메모"><NotebookPen className="h-3 w-3" />{report.staffNotes!.length}</span>}
           </span>
           <span className="mt-0.5 flex gap-x-2 text-[13px] md:hidden">{slaText}<span className="truncate text-slate-500">{report.assignee ? `담당 ${report.assignee}` : "담당자 미지정"}</span></span>
         </span>
@@ -189,6 +194,57 @@ interface DrawerProps {
   photoBusy: boolean;
   onUploadPhotos: (files: File[]) => void;
   onDeletePhoto: (url: string) => void;
+  /** 공개된 신고를 학교만 보기로 바꾸기 */
+  onMakePrivate: () => void;
+  /** 내부 메모 */
+  notes: {
+    busy: boolean;
+    myAccountId: string | null;
+    isAdmin: boolean;
+    /** 저장되면 true */
+    onAdd: (text: string) => Promise<boolean>;
+    onDelete: (noteId: string) => void;
+  };
+}
+
+/** 운영진·교사끼리만 보는 메모. 학생 화면·작업 요청서에는 나가지 않는다. */
+function StaffNotes({ report, notes }: { report: StaffReport; notes: DrawerProps["notes"] }) {
+  const [text, setText] = useState("");
+  const list = report.staffNotes ?? [];
+  useEffect(() => { setText(""); }, [report.id]);
+  return (
+    <section aria-label="내부 메모" className="border-t border-slate-200 px-5 py-5 sm:px-6">
+      <h3 className="flex items-center gap-1.5 text-xs font-semibold text-slate-500"><NotebookPen className="h-3.5 w-3.5" />내부 메모 {list.length}건 <span className="font-normal text-slate-400">· 운영진·교사만 봐요 (학생 화면·작업 요청서에 안 나가요)</span></h3>
+      {list.length > 0 && (
+        <ul className="mt-3 space-y-2.5">
+          {list.map((note) => {
+            const canDelete = (notes.myAccountId && note.accountId === notes.myAccountId) || notes.isAdmin;
+            return (
+              <li key={note.id} className="rounded-lg border border-amber-100 bg-amber-50/60 px-3 py-2 text-sm">
+                <div className="flex items-start gap-2">
+                  <p className="min-w-0 flex-1 whitespace-pre-wrap leading-relaxed text-slate-800">{note.text}</p>
+                  {canDelete && <button type="button" disabled={notes.busy} onClick={() => notes.onDelete(note.id)} aria-label="메모 지우기" className="shrink-0 rounded p-0.5 text-slate-400 hover:text-rose-600 disabled:opacity-50"><X className="h-3.5 w-3.5" /></button>}
+                </div>
+                <p className="mt-0.5 text-xs text-slate-500">{note.actorName} · {new Date(note.at).toLocaleString("ko-KR", { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" })}</p>
+              </li>
+            );
+          })}
+        </ul>
+      )}
+      <form
+        onSubmit={async (event) => {
+          event.preventDefault();
+          const value = text.trim();
+          if (!value) return;
+          if (await notes.onAdd(value)) setText("");
+        }}
+        className="mt-3 flex flex-col gap-2 sm:flex-row sm:items-end"
+      >
+        <textarea value={text} onChange={(event) => setText(event.target.value)} maxLength={500} rows={2} aria-label="내부 메모" placeholder="예: 업체에 전화함 — 목요일 오후 방문 예정. 열쇠는 행정실에." className="block w-full flex-1 px-3 py-2 text-sm" />
+        <button disabled={notes.busy || !text.trim()} className="inline-flex shrink-0 items-center justify-center gap-1.5 rounded-xl border border-slate-300 bg-white px-3.5 py-2 text-sm font-semibold text-slate-700 hover:border-slate-400 disabled:opacity-50">{notes.busy && <Loader2 className="h-3.5 w-3.5 animate-spin" />}메모 남기기</button>
+      </form>
+    </section>
+  );
 }
 
 /** 고친 뒤 사진 최대 장수 (서버 MAX_RESOLUTION_PHOTOS 와 같다) */
@@ -401,6 +457,13 @@ export function StaffReportDrawer(props: DrawerProps) {
               <dt className="text-slate-500">접수</dt><dd className="text-slate-900">{new Date(report.createdAt).toLocaleString("ko-KR")}</dd>
               {!held && <><dt className="text-slate-500">처리 기한</dt><dd className="text-slate-900">{shortDate(sla.dueAt)} <span className={slaTone(sla)}>· {slaLabel(sla)}</span></dd></>}
               <dt className="text-slate-500">담당자</dt><dd className={report.assignee ? "font-semibold text-slate-900" : "text-slate-400"}>{report.assignee || "미지정"}</dd>
+              <dt className="text-slate-500">공개 범위</dt>
+              <dd className="text-slate-900">
+                {report.visibility === "private"
+                  ? <span className="inline-flex items-center gap-1 font-semibold"><EyeOff className="h-3.5 w-3.5 text-slate-500" />학교만 보기 <span className="font-normal text-slate-500">· 신고한 학생과 운영진·교사만</span></span>
+                  : <>공개 {!held && <button type="button" disabled={busy} onClick={props.onMakePrivate} className="ml-1.5 text-xs font-semibold text-slate-600 underline underline-offset-2 hover:text-slate-900 disabled:opacity-50">학교만 보기로 바꾸기</button>}</>}
+              </dd>
+              {report.source === "inspection" && <><dt className="text-slate-500">들어온 곳</dt><dd className="font-semibold text-teal-800">정기 점검에서 등록</dd></>}
               {report.plannedDate && <><dt className="text-slate-500">조치 예정일</dt><dd className={planLate ? "font-semibold text-rose-600" : "font-semibold text-slate-900"}>{formatPlannedDate(report.plannedDate)}{planLate ? " · 지났어요" : ""}</dd></>}
               {(report.meTooCount ?? 0) > 0 && <><dt className="text-slate-500">나도 겪었어요</dt><dd className="inline-flex items-center gap-1 font-semibold text-rose-600"><HandHeart className="h-3.5 w-3.5" />{report.meTooCount}명</dd></>}
               {suspicious && <><dt className="text-slate-500">신고 기기</dt><dd className="font-semibold text-slate-900">{report.reporter.blocked ? "검토 대상 기기" : `같은 기기에서 ${report.reporter.deviceReportCount}건`}</dd></>}
@@ -528,6 +591,8 @@ export function StaffReportDrawer(props: DrawerProps) {
               )}
             </section>
           )}
+
+          <StaffNotes report={report} notes={props.notes} />
 
           {role === "staff" && (
             <div className="border-t border-slate-200 px-5 py-4 sm:px-6">

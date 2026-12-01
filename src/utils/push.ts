@@ -144,23 +144,44 @@ export async function disableStaffPush(): Promise<void> {
   if (!json.kept) await subscription.unsubscribe();
 }
 
-/** 이 브라우저가 내 계정의 담당 알림을 받고 있는지. 알림을 쓸 수 없는 환경이면 null */
-export async function staffPushStatus(): Promise<boolean | null> {
+/** 이 브라우저가 내 계정의 담당 알림·아침 요약을 받고 있는지. 알림을 쓸 수 없는 환경이면 null */
+export async function staffPushStatus(): Promise<{ on: boolean; digest: boolean } | null> {
   try {
     const config = await getPushConfig();
     if (!config.enabled || !pushSupported()) return null;
     const subscription = await currentSubscription();
-    if (!subscription || Notification.permission !== "granted") return false;
+    if (!subscription || Notification.permission !== "granted") return { on: false, digest: false };
     const res = await fetch("/api/staff/push/status", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ endpoint: subscription.endpoint }),
     });
     const json = await res.json().catch(() => ({}));
-    return Boolean(res.ok && json.subscribed);
+    return { on: Boolean(res.ok && json.subscribed), digest: Boolean(res.ok && json.digest) };
   } catch {
     return null;
   }
+}
+
+/** 아침 요약 켜고 끄기 (담당 알림이 켜진 기기에서) */
+export async function setStaffDigest(on: boolean): Promise<void> {
+  const subscription = await currentSubscription();
+  if (!subscription) throw new Error("먼저 담당 알림을 켜 주세요.");
+  const res = await fetch("/api/staff/push/subscribe", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ subscription: subscription.toJSON(), digest: on }),
+  });
+  const json = await res.json().catch(() => ({}));
+  if (!res.ok || !json.ok) throw new Error(json.error || "아침 요약 설정을 바꾸지 못했습니다.");
+}
+
+/** 지금 상태로 아침 요약을 만들어 내 기기로 보낸다. 요약 문구(할 일이 없으면 null)를 돌려준다. */
+export async function previewDigest(): Promise<{ text: string | null; sent: number }> {
+  const res = await fetch("/api/staff/push/digest-test", { method: "POST" });
+  const json = await res.json().catch(() => ({}));
+  if (!res.ok || !json.ok) throw new Error(json.error || "요약을 만들지 못했습니다.");
+  return { text: json.text ?? null, sent: Number(json.sent) || 0 };
 }
 
 /** 알림이 켜져 있으면 지금 가진 소유 토큰으로 다시 등록한다(새로 접수한 신고도 알림을 받도록). */

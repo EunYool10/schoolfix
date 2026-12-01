@@ -80,6 +80,8 @@ import { feedbackPending } from "./src/utils/feedback";
 import { findRecurrence, type Recurrence } from "./src/utils/recurrence";
 import { kstToday, plannedDateError } from "./src/utils/plannedDate";
 import { NOTICE_LIMITS, noticeActive, noticeInputError, pruneNotices, type SchoolNotice } from "./src/utils/notices";
+import { appendInspectionLog, INSPECTION_LIMITS, inspectionInputError, inspectionState, type InspectionItem } from "./src/utils/inspections";
+import { buildMorningDigest, type DigestReport } from "./src/utils/digest";
 import { decodePhotoDataUrl, localPhotoBackend, newPhotoId, PHOTO_ID_PATTERN, PHOTO_RULES, PhotoCache, photoTypeFromId, supabasePhotoBackend, type IncomingPhoto, type PhotoBackend, type StoredPhoto } from "./server/api/photoStore";
 import { activeBlock, blockUntil, evaluateReporter, type BlockedReporter } from "./server/api/abuseGuard";
 import bcrypt from "bcryptjs";
@@ -106,7 +108,7 @@ import {
   type StaffRole,
   type StaffSession,
 } from "./server/api/staffAuth";
-import { buildAssignPush, buildReportPush, buildVerifyPush, meTooRecipientsFor, parseSubscription, pushEnabled, recipientsFor, removePushPart, sendPush, staffRecipientsFor, upsertPushRecord, upsertStaffPushRecord, vapidPublicKey, type PushRecord } from "./server/api/pushNotify";
+import { buildAssignPush, buildDigestPush, buildReportPush, buildVerifyPush, meTooRecipientsFor, parseSubscription, pushEnabled, recipientsFor, removePushPart, sendPush, staffRecipientsFor, upsertPushRecord, upsertStaffPushRecord, vapidPublicKey, type PushRecord } from "./server/api/pushNotify";
 import { castVote, shouldReopen, verificationCounts, type VerificationVote } from "./server/api/reportVerify";
 import { draftFromPhoto } from "./server/api/photoDraft";
 import { parseNoiseMeasurement, type NoiseMeasurement } from "./src/utils/noise";
@@ -209,6 +211,15 @@ interface StoredReport {
   resolutionPhotos?: StoredPhoto[];
   /** 조치 예정일 "YYYY-MM-DD" (공개. 학생 화면에 "n월 n일쯤 고칠 예정" 으로 보인다) */
   plannedDate?: string | null;
+  /**
+   * 공개 범위. "private" 면 학교만 보는 신고 — 공개 목록·상세·통계·AI 요약에서 빠지고
+   * 신고한 학생("내 신고")과 운영진·교사만 본다. 없으면 공개.
+   */
+  visibility?: "private" | null;
+  /** 어디서 들어온 신고인지. "inspection" 이면 운영진·교사가 정기 점검에서 찾아 등록했다. 없으면 학생 신고 */
+  source?: "inspection" | null;
+  /** 운영진·교사끼리만 보는 내부 메모 (학생 화면·작업 요청서에는 넣지 않는다) */
+  staffNotes?: StaffNote[];
   status: "pending" | "reviewing" | "assigned" | "scheduled" | "in_progress" | "completed";
   moderationStatus?: "held" | "approved";
   moderationReason?: string | null;
@@ -263,10 +274,24 @@ interface ReportHistoryEntry {
   actor: "staff" | "teacher" | "reporter" | "system";
   /** 개인 계정 이름 또는 공용 계정 표시. 예전 이력과 신고자 이력에는 없다. */
   actorName?: string | null;
-  action: "status" | "assignee" | "reply" | "moderation" | "feedback" | "spam" | "delete" | "restore" | "followup" | "verify" | "merge" | "plan" | "photo";
+  action: "status" | "assignee" | "reply" | "moderation" | "feedback" | "spam" | "delete" | "restore" | "followup" | "verify" | "merge" | "plan" | "photo" | "visibility" | "inspection";
   from?: string | null;
   to?: string | null;
 }
+
+interface StaffNote {
+  id: string;
+  at: string;
+  text: string;
+  /** 남긴 사람의 표시 이름과 역할. 개인 계정이면 accountId 도 남겨 본인만 지울 수 있게 한다. */
+  actorName: string;
+  actor: "staff" | "teacher";
+  accountId: string | null;
+}
+
+/** 신고 하나의 내부 메모 수·글자 수 */
+const MAX_STAFF_NOTES = 50;
+const MAX_STAFF_NOTE_LENGTH = 500;
 
 interface ReportFollowup {
   id: string;
@@ -629,9 +654,14 @@ function loadAllReports(): StoredReport[] {
   });
 }
 
-/** 삭제·검토 보류된 신고는 모든 공개 경로에서 제외한다. */
+/** 삭제·검토 보류된 신고는 모든 공개 경로에서 제외한다. (학교만 보는 신고는 포함 — 운영진 집계용) */
 function loadReports(): StoredReport[] {
   return loadAllReports().filter((r) => !r.deletedAt && r.moderationStatus !== "held");
+}
+
+/** 누구나 보는 목록·상세·통계·AI 요약용 — 학교만 보는 신고도 뺀다. */
+function loadPublicReports(): StoredReport[] {
+  return loadReports().filter((r) => r.visibility !== "private");
 }
 
 function loadSchoolApplications(): SchoolApplication[] {
@@ -665,6 +695,15 @@ interface NotificationSettings {
   replyTemplates?: ReplyTemplate[];
   /** 알려진 문제 안내 (모든 학교). 학생이 그 장소를 고르면 신고 화면에 먼저 보인다. */
   notices?: SchoolNotice[];
+  /** 정기 점검 항목 (모든 학교, inspections.ts) */
+  inspections?: InspectionItem[];
+  /** 마지막으로 아침 요약을 보낸 한국 날짜 "YYYY-MM-DD" */
+  lastMorningDigest?: string | null;
+}
+
+function loadInspections(): InspectionItem[] {
+  const saved = loadNotificationSettings().inspections;
+  return Array.isArray(saved) ? saved : [];
 }
 
 function loadNotices(): SchoolNotice[] {
@@ -943,6 +982,51 @@ function notifyAssignee(report: StoredReport, session: StaffSession, more = 0) {
   sendPushAndPrune(staffRecipientsFor(loadPushRecords(), accounts.map((account) => account.id)), buildAssignPush(report, session.name, more));
 }
 
+/** 아침 요약에 넣을 신고 — 지우지 않았고 공개 보류가 아닌 것 (학교만 보는 신고 포함) */
+function digestReports(): DigestReport[] {
+  return loadReports().map((r) => ({
+    schoolId: r.schoolId ?? null,
+    status: r.status,
+    assignee: r.assignee ?? null,
+    riskLevel: r.riskAnalysis?.risk_level ?? null,
+    createdAt: r.createdAt,
+    completedAt: r.completedAt ?? null,
+    plannedDate: r.plannedDate ?? null,
+  }));
+}
+
+/**
+ * 아침 요약 — 한국 시간 오전 8시~12시 사이에 서버가 깨어 있으면 하루 한 번 보낸다.
+ * 12시가 지나도록 서버가 잠들어 있었으면 그날은 건너뛴다(오후에 "아침 요약" 이 오지 않게).
+ * 보낸 날은 설정 문서에 먼저 적어서, 서버가 두 대 떠 있어도 두 번 보내지 않게 한다.
+ */
+let digestSentInProcess: string | null = null;
+async function maybeSendMorningDigest(now = Date.now()) {
+  if (!pushEnabled()) return;
+  const hour = new Date(now + 9 * 60 * 60 * 1000).getUTCHours();
+  if (hour < 8 || hour >= 12) return;
+  const today = kstToday(now);
+  if (digestSentInProcess === today || loadNotificationSettings().lastMorningDigest === today) return;
+  digestSentInProcess = today;
+  await withDocLock("settings", () => saveNotificationSettings({ ...loadNotificationSettings(), lastMorningDigest: today })).catch((err) => {
+    console.error("[push] 아침 요약 발송 기록 저장 실패:", err instanceof Error ? err.message : err);
+  });
+  const records = loadPushRecords().filter((record) => record.staffAccountId && record.staffDigest !== false);
+  if (records.length === 0) return;
+  const reports = digestReports();
+  const inspections = loadInspections();
+  let sent = 0;
+  for (const account of loadStaffAccounts().filter((item) => !item.disabled)) {
+    const mine = records.filter((record) => record.staffAccountId === account.id);
+    if (mine.length === 0) continue;
+    const digest = buildMorningDigest({ name: account.displayName, schoolId: account.role === "teacher" ? account.schoolId ?? null : null }, reports, inspections, now);
+    if (!digest) continue;
+    sendPushAndPrune(mine, buildDigestPush(digest, today));
+    sent += 1;
+  }
+  if (sent) console.log(`[push] 아침 요약을 ${sent}명에게 보냈습니다.`);
+}
+
 /** 알림을 보내고, 만료된 구독은 저장소에서 지운다. 응답을 기다리지 않는다. */
 function sendPushAndPrune(recipients: PushRecord[], message: Parameters<typeof sendPush>[1]) {
   if (recipients.length === 0) return;
@@ -1167,6 +1251,9 @@ function toPublicReport(r: StoredReport) {
     assignee: r.assignee ?? null,
     plannedDate: r.plannedDate ?? null,
     resolutionNote: r.resolutionNote ?? null,
+    // 학교만 보는 신고는 공개 경로로 나가지 않는다. 신고한 학생과 운영진 화면이 표시에 쓴다.
+    visibility: r.visibility === "private" ? ("private" as const) : ("public" as const),
+    source: r.source ?? null,
     reviewedAt: r.reviewedAt ?? null,
     assignedAt: r.assignedAt ?? null,
     scheduledAt: r.scheduledAt ?? null,
@@ -1248,6 +1335,8 @@ function toStaffReport(r: StoredReport, all: StoredReport[], blocked: BlockedRep
     },
     /** 처리 완료한 지 얼마 안 된 같은 곳의 같은 문제 (recurrence.ts). 다시 고장 난 곳 표시에 쓴다. */
     recurrence: maskedRecurrence(findRecurrence(r, all)),
+    /** 운영진·교사끼리만 보는 메모 */
+    staffNotes: r.staffNotes ?? [],
   };
 }
 
@@ -1341,19 +1430,21 @@ function notifyNewReport(report: StoredReport, photos: IncomingPhoto[] = []) {
     return;
   }
   const held = report.moderationStatus === "held";
+  // 학교만 보는 신고는 Discord 등 바깥 서비스로 내용·장소·사진을 보내지 않는다. 운영진 화면에서 확인하게 한다.
+  const isPrivate = report.visibility === "private";
   void sendNewReportNotification({
     schoolName: report.schoolName ?? "",
     reportId: report.id,
-    title: maskProfanity(report.title ?? "").text || `${report.location} ${report.category}`,
-    location: [report.locationType ?? report.location, report.locationDetail, report.buildingName, report.floor, report.department, report.grade ? `${report.grade}학년` : null, report.className, report.roomName].filter(Boolean).join(" · "),
+    title: isPrivate ? "학교만 보는 신고" : maskProfanity(report.title ?? "").text || `${report.location} ${report.category}`,
+    location: isPrivate ? report.locationType ?? report.location : [report.locationType ?? report.location, report.locationDetail, report.buildingName, report.floor, report.department, report.grade ? `${report.grade}학년` : null, report.className, report.roomName].filter(Boolean).join(" · "),
     category: report.category,
     riskLevel: report.riskAnalysis?.risk_level ?? null,
     riskScore: report.riskAnalysis?.risk_score ?? null,
-    description: maskProfanity(report.description).text,
+    description: isPrivate ? "학교만 보기로 접수된 신고입니다. 내용과 사진은 운영진 화면에서 확인하세요." : maskProfanity(report.description).text,
     held,
     heldReason: held ? report.moderationReason ?? null : null,
     // 사진은 보류 신고일 때만 파일로 올라가지만, 몇 장인지는 모든 신고 알림에 표시한다.
-    attachments: photosAsAttachments(photos),
+    attachments: isPrivate ? [] : photosAsAttachments(photos),
     link: publicBaseUrl(),
   });
 }
@@ -1361,15 +1452,16 @@ function notifyNewReport(report: StoredReport, photos: IncomingPhoto[] = []) {
 function notifyIfUrgent(report: StoredReport) {
   const analysis = report.riskAnalysis;
   if (!analysis || !process.env.NOTIFY_WEBHOOK_URL || !loadNotificationSettings().urgent) return;
+  const isPrivate = report.visibility === "private";
   void sendUrgentNotification({
     schoolName: report.schoolName ?? "",
     reportId: report.id,
-    title: maskProfanity(report.title ?? "").text || `${report.location} ${report.category}`,
-    location: [report.locationType ?? report.location, report.locationDetail, report.buildingName, report.floor, report.roomName].filter(Boolean).join(" · "),
+    title: isPrivate ? "학교만 보는 신고" : maskProfanity(report.title ?? "").text || `${report.location} ${report.category}`,
+    location: isPrivate ? report.locationType ?? report.location : [report.locationType ?? report.location, report.locationDetail, report.buildingName, report.floor, report.roomName].filter(Boolean).join(" · "),
     category: report.category,
     riskLevel: analysis.risk_level,
     riskScore: analysis.risk_score ?? null,
-    description: maskProfanity(report.description).text,
+    description: isPrivate ? "학교만 보기로 접수된 신고입니다. 내용은 운영진 화면에서 확인하세요." : maskProfanity(report.description).text,
     held: report.moderationStatus === "held",
     link: publicBaseUrl(),
   });
@@ -1384,6 +1476,20 @@ function notifyIfUrgent(report: StoredReport) {
 // ---------------------------------------------------------------------------
 
 const KST_OFFSET_MS = 9 * 60 * 60 * 1000;
+
+/**
+ * 새 접수번호. 날짜는 한국 시간 기준이다(UTC로 매기면 오전 9시 전 신고에 전날 날짜가 붙는다).
+ * 당일 발급된 최대 일련번호 + 1 이라 삭제가 있어도 중복되지 않는다. 저장 직전의 최신 목록으로 매긴다.
+ */
+function nextReportId(latest: StoredReport[], now: Date): string {
+  const prefix = `REP-${new Date(now.getTime() + KST_OFFSET_MS).toISOString().slice(0, 10).replace(/-/g, "")}-`;
+  const lastSerial = latest.reduce((max, r) => {
+    if (!r.id.startsWith(prefix)) return max;
+    const n = Number.parseInt(r.id.slice(prefix.length), 10);
+    return Number.isFinite(n) && n > max ? n : max;
+  }, 0);
+  return `${prefix}${String(lastSerial + 1).padStart(4, "0")}`;
+}
 /** 저장소 기록에 실패해도 같은 프로세스에서 같은 달을 반복해 보내지 않도록 기억한다. */
 let monthlySentInProcess: string | null = null;
 let monthlyInFlight = false;
@@ -1590,7 +1696,9 @@ app.get("/api/photos/:month/:file", async (req, res) => {
     }
     res.setHeader("Content-Type", photoTypeFromId(id));
     // 신고가 나중에 삭제·보류될 수 있으므로 공용 캐시에는 두지 않고 브라우저에서만 잠깐 둔다.
-    res.setHeader("Cache-Control", isPublic ? "private, max-age=3600" : "private, no-store");
+    // 학교만 보는 신고의 사진 주소(추측할 수 없는 무작위 값)는 신고한 학생("내 신고")과 운영진·교사에게만 전달된다.
+    // 그 학생이 로그인 없이 자기 사진을 볼 수 있게 주소로 열어 주되, 브라우저에도 남기지 않는다.
+    res.setHeader("Cache-Control", isPublic && report.visibility !== "private" ? "private, max-age=3600" : "private, no-store");
     res.setHeader("Content-Disposition", "inline");
     return res.send(buffer);
   } catch (err) {
@@ -1657,7 +1765,7 @@ app.post("/api/school-applications", rateLimit("schoolApplication", { windowMs: 
 app.get("/api/reports", (req, res) => {
   const school = findSchool(req.query.schoolId);
   if (!school) return safeError(res, 400, "지원 중인 학교를 선택해주세요.");
-  const reports = loadReports().filter((report) => report.schoolId === school.id);
+  const reports = loadPublicReports().filter((report) => report.schoolId === school.id);
   res.json({
     ok: true,
     data: reports.map(toPublicReport),
@@ -1750,6 +1858,8 @@ function sessionPayload(session: StaffSession) {
     name: session.name,
     schoolId: session.schoolId,
     hasAccount: Boolean(session.accountId),
+    // 내 계정 id — 화면이 "내가 남긴 메모" 를 알아보는 데 쓴다(본인 세션에만 돌려준다).
+    accountId: session.accountId ?? null,
   };
 }
 
@@ -2221,6 +2331,7 @@ async function purgeDeletedPhotos() {
 async function runMaintenance() {
   await maybeAutoBackup().catch((err) => console.error("[backup] 자동 백업 실패:", err instanceof Error ? err.message : err));
   await purgeDeletedPhotos().catch((err) => console.error("[photos] 삭제 사진 정리 실패:", err instanceof Error ? err.message : err));
+  await maybeSendMorningDigest().catch((err) => console.error("[push] 아침 요약 실패:", err instanceof Error ? err.message : err));
 }
 
 /** 백업 파일 내용이 맞는 형태인지 확인한다. 틀리면 무엇이 틀렸는지 알려 준다. */
@@ -2255,6 +2366,7 @@ async function applyBackup(backup: ReturnType<typeof buildBackupSnapshot>) {
       }
       if (Array.isArray(restored.replyTemplates)) next.replyTemplates = restored.replyTemplates;
       if (Array.isArray(restored.notices)) next.notices = restored.notices;
+      if (Array.isArray(restored.inspections)) next.inspections = restored.inspections;
       await saveNotificationSettings(next);
     });
   }
@@ -2458,25 +2570,44 @@ app.post("/api/staff/push/subscribe", rateLimit("push", LIMITS.push), async (req
   if (!pushEnabled()) return safeError(res, 503, "알림 기능이 설정되지 않았습니다.");
   const subscription = parseSubscription(req.body?.subscription);
   if (!subscription) return safeError(res, 400, "이 브라우저의 알림 구독 정보를 확인할 수 없습니다.");
+  // 아침 요약을 받을지 — 보내지 않으면 지금 값을 그대로 둔다(처음 켜면 받는다).
+  const digest = typeof req.body?.digest === "boolean" ? req.body.digest : undefined;
+  let saved: PushRecord | undefined;
   try {
     await withPushLock(async () => {
-      const { list, changed } = upsertStaffPushRecord(loadPushRecords(), subscription, session.accountId as string);
+      const { list, changed } = upsertStaffPushRecord(loadPushRecords(), subscription, session.accountId as string, undefined, digest);
       if (changed) await savePushRecords(list);
+      saved = list.find((record) => record.endpoint === subscription.endpoint);
     });
   } catch (err) {
     return safeError(res, 500, STORE_SCHEMA_HINT, err);
   }
-  return res.json({ ok: true, subscribed: true });
+  const record = saved as PushRecord | undefined;
+  return res.json({ ok: true, subscribed: true, digest: record?.staffDigest ?? true });
 });
 
-/** 이 브라우저가 내 계정의 담당 알림을 받고 있는지 */
+/** 이 브라우저가 내 계정의 담당 알림을 받고 있는지, 아침 요약도 받는지 */
 app.post("/api/staff/push/status", (req, res) => {
   const session = requireAccountSession(req, res);
   if (!session) return;
   const endpoint = req.body?.endpoint;
-  if (typeof endpoint !== "string" || endpoint.length > 1000) return res.json({ ok: true, subscribed: false });
-  const subscribed = loadPushRecords().some((record) => record.endpoint === endpoint && record.staffAccountId === session.accountId);
-  return res.json({ ok: true, subscribed });
+  if (typeof endpoint !== "string" || endpoint.length > 1000) return res.json({ ok: true, subscribed: false, digest: false });
+  const record = loadPushRecords().find((item) => item.endpoint === endpoint && item.staffAccountId === session.accountId);
+  return res.json({ ok: true, subscribed: Boolean(record), digest: Boolean(record) && record?.staffDigest !== false });
+});
+
+/**
+ * 아침 요약 미리 받아 보기 — 지금 상태로 요약을 만들어 내 기기들(담당 알림을 켠 기기)로 보낸다.
+ * 보낼 기기가 없어도 요약 문구는 돌려준다(화면에 보여 준다).
+ */
+app.post("/api/staff/push/digest-test", rateLimit("digestTest", { windowMs: 10 * 60 * 1000, max: 5, message: "요약 미리 받기는 10분에 5번까지 할 수 있습니다." }), (req, res) => {
+  const session = requireAccountSession(req, res);
+  if (!session) return;
+  const now = Date.now();
+  const digest = buildMorningDigest({ name: session.name, schoolId: session.role === "teacher" ? session.schoolId : null }, digestReports(), loadInspections(), now);
+  const records = pushEnabled() ? staffRecipientsFor(loadPushRecords(), [session.accountId as string]) : [];
+  if (digest && records.length) sendPushAndPrune(records, buildDigestPush(digest, kstToday(now)));
+  return res.json({ ok: true, text: digest?.body ?? null, sent: digest ? records.length : 0 });
 });
 
 /** 담당 알림 끄기. 같은 브라우저의 학생 알림은 남긴다. kept 가 false 면 브라우저 구독을 풀어도 된다. */
@@ -3116,7 +3247,7 @@ app.post("/api/staff/reports/:id/merge", async (req, res) => {
   if (!school) return safeError(res, 400, "지원 중인 학교를 선택해주세요.");
   const targetId = typeof req.body?.targetId === "string" ? req.body.targetId : "";
   if (!targetId || targetId === req.params.id) return safeError(res, 400, "합칠 원래 신고를 골라주세요.");
-  let outcome: "ok" | "missing" | "target";
+  let outcome: "ok" | "missing" | "target" | "private";
   try {
     outcome = await withReportsLock(async () => {
       const all = loadAllReports();
@@ -3124,6 +3255,8 @@ app.post("/api/staff/reports/:id/merge", async (req, res) => {
       if (!dup) return "missing" as const;
       const target = all.find((item) => item.id === targetId && item.schoolId === school.id && !item.deletedAt && item.moderationStatus !== "held");
       if (!target) return "target" as const;
+      // 합쳐진 신고를 한 학생은 원래 신고의 제목·처리 상황을 보게 된다. 학교만 보는 신고는 다른 학생에게 보이면 안 된다.
+      if (target.visibility === "private") return "private" as const;
       const now = new Date().toISOString();
       const actor = historyActor(session);
       dup.deletedAt = now;
@@ -3148,9 +3281,106 @@ app.post("/api/staff/reports/:id/merge", async (req, res) => {
   }
   if (outcome === "missing") return safeError(res, 404, "해당 신고를 찾을 수 없습니다.");
   if (outcome === "target") return safeError(res, 404, "합칠 원래 신고를 찾을 수 없습니다. 공개된 신고에만 합칠 수 있습니다.");
+  if (outcome === "private") return safeError(res, 400, "학교만 보는 신고에는 다른 신고를 합칠 수 없습니다. 합치면 다른 학생에게 그 신고가 보이게 됩니다.");
   summaryCache = null;
   audit(session, "report.merge", req.params.id, `${school.schoolName} · ${targetId}에 합침`);
   return res.json({ ok: true });
+});
+
+/**
+ * 학교만 보기로 바꾸기 — 공개된 신고에 민감한 내용이 있을 때 지우지 않고 공개 목록에서만 내린다.
+ * 반대(공개로 바꾸기)는 신고한 학생의 뜻을 거스를 수 있어 두지 않는다.
+ */
+app.post("/api/staff/reports/:id/make-private", async (req, res) => {
+  const school = findSchool(req.query.schoolId);
+  if (!school) return safeError(res, 400, "지원 중인 학교를 선택해주세요.");
+  const session = requireReportManager(req, res, school.id);
+  if (!session) return;
+  let outcome: { report: StoredReport; all: StoredReport[] } | "missing" | "already";
+  try {
+    outcome = await withReportsLock(async () => {
+      const all = loadAllReports();
+      const report = all.find((item) => item.id === req.params.id && item.schoolId === school.id && !item.deletedAt && (session.role !== "teacher" || item.moderationStatus !== "held"));
+      if (!report) return "missing" as const;
+      if (report.visibility === "private") return "already" as const;
+      const now = new Date().toISOString();
+      report.visibility = "private";
+      report.updatedAt = now;
+      addHistory(report, { ...historyActor(session), action: "visibility", from: "공개", to: "학교만 보기" }, now);
+      await saveReports(all);
+      return { report, all };
+    });
+  } catch (err) {
+    return safeError(res, 500, "공개 범위를 바꾸지 못했습니다.", err);
+  }
+  if (outcome === "missing") return safeError(res, 404, "해당 신고를 찾을 수 없습니다.");
+  if (outcome === "already") return safeError(res, 409, "이미 학교만 보는 신고입니다.");
+  summaryCache = null;
+  audit(session, "report.private", req.params.id, school.schoolName);
+  return res.json({ ok: true, data: toStaffReport(outcome.report, outcome.all, loadBlockedReporters()) });
+});
+
+/** 내부 메모 남기기 — 운영진·교사끼리만 본다. 교사는 공개 보류 신고를 볼 수 없으니 메모도 못 남긴다. */
+app.post("/api/staff/reports/:id/notes", async (req, res) => {
+  const school = findSchool(req.query.schoolId);
+  if (!school) return safeError(res, 400, "지원 중인 학교를 선택해주세요.");
+  const session = requireReportManager(req, res, school.id);
+  if (!session) return;
+  const text = typeof req.body?.text === "string" ? req.body.text.trim() : "";
+  if (!text || text.length > MAX_STAFF_NOTE_LENGTH) return safeError(res, 400, `메모를 1~${MAX_STAFF_NOTE_LENGTH}자로 적어주세요.`);
+  let outcome: { report: StoredReport; all: StoredReport[] } | "missing" | "full";
+  try {
+    outcome = await withReportsLock(async () => {
+      const all = loadAllReports();
+      const report = all.find((item) => item.id === req.params.id && item.schoolId === school.id && !item.deletedAt && (session.role !== "teacher" || item.moderationStatus !== "held"));
+      if (!report) return "missing" as const;
+      if ((report.staffNotes?.length ?? 0) >= MAX_STAFF_NOTES) return "full" as const;
+      const note: StaffNote = {
+        id: crypto.randomUUID(),
+        at: new Date().toISOString(),
+        text,
+        actorName: session.name,
+        actor: session.role === "teacher" ? "teacher" : "staff",
+        accountId: session.accountId ?? null,
+      };
+      // 메모는 처리 내용이 아니라서 updatedAt 을 바꾸지 않는다(학생 화면의 새 소식·AI 요약 캐시에 영향 없게).
+      report.staffNotes = [...(report.staffNotes ?? []), note];
+      await saveReports(all);
+      return { report, all };
+    });
+  } catch (err) {
+    return safeError(res, 500, "메모를 저장하지 못했습니다.", err);
+  }
+  if (outcome === "missing") return safeError(res, 404, "해당 신고를 찾을 수 없습니다.");
+  if (outcome === "full") return safeError(res, 400, `메모는 신고 하나에 ${MAX_STAFF_NOTES}개까지 남길 수 있습니다.`);
+  return res.status(201).json({ ok: true, data: toStaffReport(outcome.report, outcome.all, loadBlockedReporters()) });
+});
+
+/** 내부 메모 지우기 — 남긴 본인(개인 계정)이나 관리자만. 공용 계정이 남긴 메모는 관리자만 지운다. */
+app.delete("/api/staff/reports/:id/notes/:noteId", async (req, res) => {
+  const school = findSchool(req.query.schoolId);
+  if (!school) return safeError(res, 400, "지원 중인 학교를 선택해주세요.");
+  const session = requireReportManager(req, res, school.id);
+  if (!session) return;
+  let outcome: { report: StoredReport; all: StoredReport[] } | "missing" | "forbidden";
+  try {
+    outcome = await withReportsLock(async () => {
+      const all = loadAllReports();
+      const report = all.find((item) => item.id === req.params.id && item.schoolId === school.id && !item.deletedAt);
+      const note = report?.staffNotes?.find((item) => item.id === req.params.noteId);
+      if (!report || !note) return "missing" as const;
+      const own = Boolean(session.accountId) && note.accountId === session.accountId;
+      if (!own && !isAdminRole(session.role)) return "forbidden" as const;
+      report.staffNotes = (report.staffNotes ?? []).filter((item) => item.id !== note.id);
+      await saveReports(all);
+      return { report, all };
+    });
+  } catch (err) {
+    return safeError(res, 500, "메모를 지우지 못했습니다.", err);
+  }
+  if (outcome === "missing") return safeError(res, 404, "메모를 찾을 수 없습니다.");
+  if (outcome === "forbidden") return safeError(res, 403, "내가 남긴 메모만 지울 수 있습니다. (관리자는 모두 지울 수 있음)");
+  return res.json({ ok: true, data: toStaffReport(outcome.report, outcome.all, loadBlockedReporters()) });
 });
 
 /** 자주 쓰는 문구 — 운영진·교사가 처리 메모와 학생 답변에 넣어 쓴다. */
@@ -3373,6 +3603,197 @@ app.delete("/api/staff/notices/:id", async (req, res) => {
   return res.json({ ok: true });
 });
 
+// ---------------------------------------------------------------------------
+// 정기 점검 목록 (inspections.ts) — 운영진·교사. 설정 문서에 함께 저장한다(Supabase 스키마를 바꾸지 않게).
+// ---------------------------------------------------------------------------
+
+/** 학교 장소 유형 목록 — 점검 항목·안내의 장소는 이 안에서 고른다. */
+function schoolLocationTypes(school: SchoolCatalogEntry): Set<string> {
+  return new Set((school.locationTypes ?? []).map((entry) => entry.type).concat(school.locations.map((location) => location.type)));
+}
+
+function withInspectionState(item: InspectionItem) {
+  return { ...item, ...inspectionState(item) };
+}
+
+/** 점검 항목 입력 — 맞으면 값, 틀리면 오류 문구 */
+function readInspectionInput(body: Record<string, unknown>, school: SchoolCatalogEntry): { name: string; locationType: string | null; place: string | null; cycleDays: number } | string {
+  const name = typeof body.name === "string" ? body.name.trim() : "";
+  const place = typeof body.place === "string" ? body.place.trim() : "";
+  const cycleDays = Number(body.cycleDays);
+  const locationType = typeof body.locationType === "string" && body.locationType.trim() ? body.locationType.trim() : null;
+  if (locationType !== null && !schoolLocationTypes(school).has(locationType)) return "학교 장소 목록에 있는 장소를 골라주세요.";
+  const problem = inspectionInputError({ name, place, cycleDays });
+  if (problem) return problem;
+  return { name, locationType, place: place || null, cycleDays };
+}
+
+app.get("/api/staff/inspections", (req, res) => {
+  const school = findSchool(req.query.schoolId);
+  if (!school) return safeError(res, 400, "지원 중인 학교를 선택해주세요.");
+  if (!requireReportManager(req, res, school.id)) return;
+  return res.json({ ok: true, today: kstToday(), data: loadInspections().filter((item) => item.schoolId === school.id).map(withInspectionState) });
+});
+
+app.post("/api/staff/inspections", async (req, res) => {
+  const school = findSchool(req.query.schoolId);
+  if (!school) return safeError(res, 400, "지원 중인 학교를 선택해주세요.");
+  const session = requireReportManager(req, res, school.id);
+  if (!session) return;
+  const input = readInspectionInput(req.body || {}, school);
+  if (typeof input === "string") return safeError(res, 400, input);
+  const item: InspectionItem = { id: `INS-${Date.now().toString(36).toUpperCase()}-${crypto.randomBytes(3).toString("hex").toUpperCase()}`, schoolId: school.id, ...input, createdAt: new Date().toISOString(), createdBy: session.name, logs: [] };
+  let full = false;
+  try {
+    await withDocLock("settings", async () => {
+      const list = loadInspections();
+      if (list.filter((entry) => entry.schoolId === school.id).length >= INSPECTION_LIMITS.perSchool) { full = true; return; }
+      await saveNotificationSettings({ ...loadNotificationSettings(), inspections: [...list, item] });
+    });
+  } catch (err) {
+    return safeError(res, 500, STORE_SCHEMA_HINT, err);
+  }
+  if (full) return safeError(res, 400, `점검 항목은 학교마다 ${INSPECTION_LIMITS.perSchool}개까지 만들 수 있습니다.`);
+  audit(session, "inspection.create", item.id, `${school.schoolName} · ${item.name}`);
+  return res.status(201).json({ ok: true, data: withInspectionState(item) });
+});
+
+app.patch("/api/staff/inspections/:id", async (req, res) => {
+  const school = findSchool(req.query.schoolId);
+  if (!school) return safeError(res, 400, "지원 중인 학교를 선택해주세요.");
+  const session = requireReportManager(req, res, school.id);
+  if (!session) return;
+  const input = readInspectionInput(req.body || {}, school);
+  if (typeof input === "string") return safeError(res, 400, input);
+  let updated: InspectionItem | null = null;
+  try {
+    await withDocLock("settings", async () => {
+      const list = loadInspections();
+      const index = list.findIndex((entry) => entry.id === req.params.id && entry.schoolId === school.id);
+      if (index < 0) return;
+      updated = { ...list[index], ...input };
+      list[index] = updated;
+      await saveNotificationSettings({ ...loadNotificationSettings(), inspections: list });
+    });
+  } catch (err) {
+    return safeError(res, 500, STORE_SCHEMA_HINT, err);
+  }
+  const saved = updated as InspectionItem | null;
+  if (!saved) return safeError(res, 404, "점검 항목을 찾을 수 없습니다.");
+  audit(session, "inspection.update", saved.id, `${school.schoolName} · ${saved.name}`);
+  return res.json({ ok: true, data: withInspectionState(saved) });
+});
+
+app.delete("/api/staff/inspections/:id", async (req, res) => {
+  const school = findSchool(req.query.schoolId);
+  if (!school) return safeError(res, 400, "지원 중인 학교를 선택해주세요.");
+  const session = requireReportManager(req, res, school.id);
+  if (!session) return;
+  let removed: InspectionItem | null = null;
+  try {
+    await withDocLock("settings", async () => {
+      const list = loadInspections();
+      removed = list.find((entry) => entry.id === req.params.id && entry.schoolId === school.id) ?? null;
+      if (!removed) return;
+      await saveNotificationSettings({ ...loadNotificationSettings(), inspections: list.filter((entry) => entry !== removed) });
+    });
+  } catch (err) {
+    return safeError(res, 500, STORE_SCHEMA_HINT, err);
+  }
+  const gone = removed as InspectionItem | null;
+  if (!gone) return safeError(res, 404, "점검 항목을 찾을 수 없습니다.");
+  audit(session, "inspection.delete", gone.id, `${school.schoolName} · ${gone.name}`);
+  return res.json({ ok: true });
+});
+
+/**
+ * 점검 결과 남기기. 문제가 있으면 그 자리에서 신고로 등록할 수 있다(report: { category, title, private }).
+ * 등록한 신고는 학생 신고와 같은 목록에 "확인 중" 으로 들어가고, 처리 이력에 어느 점검에서 왔는지 남는다.
+ */
+app.post("/api/staff/inspections/:id/check", async (req, res) => {
+  const school = findSchool(req.query.schoolId);
+  if (!school) return safeError(res, 400, "지원 중인 학교를 선택해주세요.");
+  const session = requireReportManager(req, res, school.id);
+  if (!session) return;
+  const body = req.body || {};
+  const result = body.result === "ok" || body.result === "issue" ? body.result : null;
+  if (!result) return safeError(res, 400, "점검 결과를 골라주세요.");
+  const note = typeof body.note === "string" ? body.note.trim() : "";
+  if (note.length > INSPECTION_LIMITS.note) return safeError(res, 400, `메모는 ${INSPECTION_LIMITS.note}자까지 적을 수 있습니다.`);
+  const reportInput = result === "issue" && body.report && typeof body.report === "object" ? body.report as Record<string, unknown> : null;
+  const category = typeof reportInput?.category === "string" ? reportInput.category : "";
+  const title = typeof reportInput?.title === "string" ? reportInput.title.trim() : "";
+  if (reportInput) {
+    if (!(ISSUE_CATEGORIES as readonly string[]).includes(category)) return safeError(res, 400, "문제 종류를 골라주세요.");
+    if (title.length < 2 || title.length > FIELD_LIMITS.title.max) return safeError(res, 400, `신고 제목을 2~${FIELD_LIMITS.title.max}자로 적어주세요.`);
+    if (note.length < 5) return safeError(res, 400, "신고로 등록하려면 무엇이 문제인지 5자 이상 적어주세요.");
+  }
+  const item = loadInspections().find((entry) => entry.id === req.params.id && entry.schoolId === school.id);
+  if (!item) return safeError(res, 404, "점검 항목을 찾을 수 없습니다.");
+
+  const now = new Date();
+  let reportId: string | null = null;
+  if (reportInput) {
+    const actor = historyActor(session);
+    const report: StoredReport = {
+      id: "",
+      schoolId: school.id,
+      schoolName: school.schoolName,
+      locationId: null,
+      locationType: item.locationType ?? "기타",
+      title: maskProfanity(title).text,
+      location: item.locationType ?? "기타",
+      locationDetail: item.place ?? item.name,
+      category,
+      description: maskProfanity(note).text,
+      photos: [],
+      status: "reviewing",
+      reviewedAt: now.toISOString(),
+      moderationStatus: "approved",
+      moderationReason: null,
+      riskAnalysis: null,
+      riskAnalysisError: null,
+      ownerTokenHash: null,
+      reporterHash: null,
+      source: "inspection",
+      ...(reportInput.private === true ? { visibility: "private" as const } : {}),
+      deletedAt: null,
+      createdAt: now.toISOString(),
+      updatedAt: now.toISOString(),
+      history: [{ at: now.toISOString(), ...actor, action: "inspection", to: `정기 점검 "${item.name}"에서 등록` }],
+    };
+    try {
+      await withReportsLock(async () => {
+        const latest = loadAllReports();
+        report.id = nextReportId(latest, now);
+        latest.unshift(report);
+        await saveReports(latest);
+      });
+    } catch (err) {
+      return safeError(res, 500, "신고를 등록하지 못했습니다.", err);
+    }
+    reportId = report.id;
+    summaryCache = null;
+  }
+
+  let saved: InspectionItem | null = null;
+  try {
+    await withDocLock("settings", async () => {
+      const list = loadInspections();
+      const index = list.findIndex((entry) => entry.id === item.id);
+      if (index < 0) return;
+      saved = { ...list[index], logs: appendInspectionLog(list[index].logs ?? [], { at: now.toISOString(), by: session.name, result, note: note || null, reportId }) };
+      list[index] = saved;
+      await saveNotificationSettings({ ...loadNotificationSettings(), inspections: list });
+    });
+  } catch (err) {
+    return safeError(res, 500, reportId ? `${reportId} 신고는 등록했지만 점검 기록을 저장하지 못했습니다.` : STORE_SCHEMA_HINT, err);
+  }
+  const done = saved as InspectionItem | null;
+  if (!done) return safeError(res, 404, "점검 항목을 찾을 수 없습니다.");
+  return res.json({ ok: true, data: withInspectionState(done), reportId });
+});
+
 app.get("/api/reports/location-statistics", (req, res) => {
   const school = findSchool(req.query.schoolId);
   if (!school) return safeError(res, 400, "지원 중인 학교를 선택해주세요.");
@@ -3384,7 +3805,7 @@ app.get("/api/reports/location-statistics", (req, res) => {
   );
 
   // 공개 DTO 로 바꾼 뒤 거른다. 목록 화면이 받는 것과 정확히 같은 데이터를 세게 된다.
-  const scoped = filterReports(loadReports().filter((report) => report.schoolId === school.id).map(toPublicReport), filters);
+  const scoped = filterReports(loadPublicReports().filter((report) => report.schoolId === school.id).map(toPublicReport), filters);
 
   const input: LocationStatInput[] = scoped.map((r) => ({
     location: r.location,
@@ -3405,7 +3826,7 @@ app.get("/api/reports/location-statistics", (req, res) => {
 /** 신고 상세 — 목록과 동일한 공개 범위 (§56) */
 app.get("/api/reports/:id", (req, res) => {
   const school = findSchool(req.query.schoolId);
-  const report = school ? loadReports().find((r) => r.id === req.params.id && r.schoolId === school.id) : undefined;
+  const report = school ? loadPublicReports().find((r) => r.id === req.params.id && r.schoolId === school.id) : undefined;
   if (!report) {
     return safeError(res, 404, "해당 신고를 찾을 수 없습니다.");
   }
@@ -3486,7 +3907,8 @@ app.post("/api/reports/:id/me-too", rateLimit("meToo", LIMITS.meToo), async (req
   try {
     const count = await withReportsLock(async () => {
       const all = loadAllReports();
-      const report = all.find((r) => r.id === req.params.id && r.schoolId === school.id && !r.deletedAt && r.moderationStatus !== "held");
+      // 학교만 보는 신고는 다른 학생에게 보이지 않으므로 공감도 받지 않는다.
+      const report = all.find((r) => r.id === req.params.id && r.schoolId === school.id && !r.deletedAt && r.moderationStatus !== "held" && r.visibility !== "private");
       if (!report) return null;
       // 처리 완료 뒤에 새로 공감하면 그 기기가 "진짜 고쳐졌나요?" 에 표를 낼 수 있게 된다. 장난으로 다시 열지 못하게 막는다.
       if (add && report.status === "completed") return "completed" as const;
@@ -3525,7 +3947,7 @@ app.post("/api/reports/:id/verify", rateLimit("verify", LIMITS.verify), async (r
   try {
     outcome = await withReportsLock(async (): Promise<VerifyOutcome> => {
       const all = loadAllReports();
-      const report = all.find((r) => r.id === req.params.id && r.schoolId === school.id && !r.deletedAt && r.moderationStatus !== "held");
+      const report = all.find((r) => r.id === req.params.id && r.schoolId === school.id && !r.deletedAt && r.moderationStatus !== "held" && r.visibility !== "private");
       if (!report) return { error: 404 };
       if (report.status !== "completed") return { error: 409 };
       if (!report.meTooHashes?.includes(hash)) return { error: 403 };
@@ -3923,6 +4345,8 @@ app.post("/api/reports", rateLimit("submit", LIMITS.submitReport), async (req, r
       ownerTokenHash,
       recoveryCodeHash,
       reporterHash,
+      // 학교만 보기 — 공개 목록·통계에 나오지 않고 신고한 학생과 운영진·교사만 본다.
+      ...(req.body.private === true ? { visibility: "private" as const } : {}),
       deletedAt: null,
       createdAt: now.toISOString(),
       updatedAt: now.toISOString(),
@@ -3943,15 +4367,7 @@ app.post("/api/reports", rateLimit("submit", LIMITS.submitReport), async (req, r
         newReport.moderationStatus = "held";
         newReport.moderationReason = reporter.reason;
       }
-      // 접수번호의 날짜는 한국 시간 기준이다. UTC로 매기면 오전 9시 전 신고에 전날 날짜가 붙는다.
-      const prefix = `REP-${new Date(now.getTime() + KST_OFFSET_MS).toISOString().slice(0, 10).replace(/-/g, "")}-`;
-      // 당일 발급된 최대 일련번호 + 1 (삭제가 있어도 중복되지 않는다)
-      const lastSerial = latest.reduce((max, r) => {
-        if (!r.id.startsWith(prefix)) return max;
-        const n = Number.parseInt(r.id.slice(prefix.length), 10);
-        return Number.isFinite(n) && n > max ? n : max;
-      }, 0);
-      newReport.id = `${prefix}${String(lastSerial + 1).padStart(4, "0")}`;
+      newReport.id = nextReportId(latest, now);
       latest.unshift(newReport);
       await saveReports(latest);
     }).catch(async (err) => {
@@ -4139,7 +4555,7 @@ let summaryCache: { key: string; result: AiSummaryResult } | null = null;
 app.post("/api/ai/summary", async (req, res) => {
   const school = findSchool(req.body?.schoolId);
   if (!school) return safeError(res, 400, "지원 중인 학교를 선택해주세요.");
-  const reports = loadReports().filter((report) => report.schoolId === school.id);
+  const reports = loadPublicReports().filter((report) => report.schoolId === school.id);
   const stats = computeStatistics(reports);
 
   // 신고가 없으면 OpenAI 를 호출하지 않는다 (§24, §51)

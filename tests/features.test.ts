@@ -13,7 +13,10 @@
 import { buildPhotoDraftPrompt, validatePhotoDraft, PhotoDraftValidationError, type PhotoDraftContext } from "../server/api/photoDraft";
 import { castVote, currentVotes, MAX_VOTES, REOPEN_MIN_VOTES, shouldReopen, verificationCounts, type VerificationVote } from "../server/api/reportVerify";
 import { averageDb, formatNoise, NOISE_LIMITS, noiseLevelLabel, parseNoiseMeasurement, rmsToDb } from "../src/utils/noise";
-import { buildAssignPush, buildReportPush, buildVerifyPush, meTooRecipientsFor, recipientsFor, removePushPart, staffRecipientsFor, upsertPushRecord, upsertStaffPushRecord, type PushRecord } from "../server/api/pushNotify";
+import { appendInspectionLog, cycleLabel, inspectionInputError, inspectionState, type InspectionLog } from "../src/utils/inspections";
+import { buildMorningDigest, type DigestReport } from "../src/utils/digest";
+import { fixedInText, summarizeBoard, type BoardReport } from "../src/utils/statusBoard";
+import { buildAssignPush, buildDigestPush, buildReportPush, buildVerifyPush, meTooRecipientsFor, recipientsFor, removePushPart, staffRecipientsFor, upsertPushRecord, upsertStaffPushRecord, type PushRecord } from "../server/api/pushNotify";
 import { findRecurrence, samePlace, type RecurrenceCandidate } from "../src/utils/recurrence";
 import { formatPlannedDate, isValidDate, kstToday, plannedDateError, plannedOverdue, shortPlannedDate } from "../src/utils/plannedDate";
 import { noticeInputError, noticesFor, pruneNotices, type SchoolNotice } from "../src/utils/notices";
@@ -231,6 +234,65 @@ const staffOff = removePushPart(studentOff.list, staffSub.endpoint, "staff", "ac
 check("둘 다 끄면 기록을 지움", staffOff.changed && !staffOff.kept && staffOff.list.length === 0);
 const assignPush = buildAssignPush({ id: "REP-20261201-0002", schoolId: "cem-h" }, "김교감", 2);
 check("담당 알림은 운영진 화면 그 신고로 열림", assignPush.url === "/?view=staff&school=cem-h&report=REP-20261201-0002" && assignPush.body.includes("외 2건") && assignPush.body.includes("김교감"));
+const digestOn = upsertStaffPushRecord([], staffSub, "acc-1").list[0];
+const digestOff = upsertStaffPushRecord([digestOn], staffSub, "acc-1", undefined, false).list[0];
+check("아침 요약은 처음엔 받고, 끄면 꺼지고, 다시 켜도 그대로 유지", digestOn.staffDigest === true && digestOff.staffDigest === false && upsertStaffPushRecord([digestOff], staffSub, "acc-1").list[0].staffDigest === false);
+
+// ---------------------------------------------------------------------------
+console.log("\n[정기 점검]");
+const insp = (logs: InspectionLog[], cycleDays = 7) => ({ cycleDays, logs });
+const okLog = (at: string): InspectionLog => ({ at, by: "박주무관", result: "ok", note: null, reportId: null });
+check("점검 기록이 없으면 오늘 점검할 곳", inspectionState(insp([]), "2026-12-01").state === "due" && inspectionState(insp([]), "2026-12-01").daysLeft === 0);
+const weekly = inspectionState(insp([okLog("2026-11-28T01:00:00.000Z")]), "2026-12-01");
+check("매주 — 11/28 점검이면 12/5가 다음 점검일, 4일 남음", weekly.dueDate === "2026-12-05" && weekly.daysLeft === 4 && weekly.state === "ok");
+check("3일 안이면 곧", inspectionState(insp([okLog("2026-11-28T01:00:00.000Z")]), "2026-12-02").state === "soon");
+check("지나면 점검할 곳 (지난 날 수는 음수)", inspectionState(insp([okLog("2026-11-20T01:00:00.000Z")]), "2026-12-01").daysLeft === -4 && inspectionState(insp([okLog("2026-11-20T01:00:00.000Z")]), "2026-12-01").state === "due");
+check("한국 날짜 기준 (11/28 밤 11시 30분 점검 → 매일이면 11/29)", inspectionState(insp([okLog("2026-11-28T14:30:00.000Z")], 1), "2026-11-29").dueDate === "2026-11-29" && inspectionState(insp([okLog("2026-11-28T15:30:00.000Z")], 1), "2026-11-29").dueDate === "2026-11-30");
+check("입력 검사", inspectionInputError({ name: "소화기", place: "", cycleDays: 30 }) === null && inspectionInputError({ name: "x", place: "", cycleDays: 30 }) !== null && inspectionInputError({ name: "소화기", place: "", cycleDays: 5 }) !== null);
+let logs: InspectionLog[] = [];
+for (let i = 0; i < 8; i++) logs = appendInspectionLog(logs, okLog(`2026-11-0${i + 1}T00:00:00.000Z`));
+check("점검 기록은 최근 5개만", logs.length === 5 && logs[0].at.startsWith("2026-11-08"));
+check("주기 이름", cycleLabel(30) === "매달" && cycleLabel(10) === "10일마다");
+
+// ---------------------------------------------------------------------------
+console.log("\n[아침 요약]");
+const dnow = Date.parse("2026-12-01T00:00:00.000Z"); // 한국 오전 9시
+const dr = (extra: Partial<DigestReport>): DigestReport => ({ schoolId: "cem-h", status: "assigned", assignee: "박주무관", riskLevel: "중간", createdAt: "2026-11-28T00:00:00.000Z", completedAt: null, plannedDate: null, ...extra });
+const digestReportsList = [
+  dr({}),
+  dr({ riskLevel: "긴급", createdAt: "2026-11-29T00:00:00.000Z" }), // 기한 지남
+  dr({ riskLevel: "긴급", createdAt: "2026-11-30T03:00:00.000Z" }), // 오늘 기한 (한국 12/1 12시)
+  dr({ plannedDate: "2026-11-30" }),
+  dr({ plannedDate: "2026-12-01" }),
+  dr({ status: "completed", completedAt: "2026-11-30T00:00:00.000Z" }),
+  dr({ assignee: null }),
+  dr({ assignee: "다른 사람", schoolId: "gmgd-e" }),
+];
+const dueInspection = { schoolId: "cem-h", cycleDays: 7, logs: [] as InspectionLog[] };
+const mineDigest = buildMorningDigest({ name: "박주무관", schoolId: null }, digestReportsList, [dueInspection], dnow);
+check("내 담당·기한·예정일·담당자 없음·점검 수", mineDigest?.mine === 5 && mineDigest.overdue === 1 && mineDigest.dueToday === 1 && mineDigest.plannedLate === 1 && mineDigest.plannedToday === 1 && mineDigest.unassigned === 1 && mineDigest.inspectionsDue === 1, JSON.stringify(mineDigest));
+check("요약 문구", mineDigest?.body === "내 담당 5건 (기한 지남 1 · 오늘 기한 1 · 예정일 지남 1 · 오늘 고칠 예정 1) · 담당자 없는 신고 1건 · 점검할 곳 1곳", mineDigest?.body);
+check("교사는 소속 학교만", buildMorningDigest({ name: "다른 사람", schoolId: "cem-h" }, digestReportsList, [], dnow)?.mine === 0);
+check("할 일이 없으면 보내지 않음", buildMorningDigest({ name: "아무개", schoolId: "gmgd-e" }, [dr({ schoolId: "gmgd-e", assignee: "누군가" })], [], dnow) === null);
+const digestPush = buildDigestPush({ body: "내 담당 1건", schoolId: "cem-h", mine: 1 }, "2026-12-01");
+check("요약 알림은 내 담당 탭으로 열림", digestPush.url === "/?view=staff&school=cem-h&tab=mine" && digestPush.tag === "digest-2026-12-01");
+
+// ---------------------------------------------------------------------------
+console.log("\n[공개 현황판]");
+const br = (id: string, extra: Partial<BoardReport>): BoardReport => ({ id, location: "교실", category: "시설 고장", status: "pending", createdAt: "2026-12-01T00:00:00.000Z", ...extra });
+const boardNow = Date.parse("2026-12-10T03:00:00.000Z");
+const board = summarizeBoard([
+  br("A", { status: "completed", createdAt: "2026-11-28T00:00:00.000Z", completedAt: "2026-12-02T00:00:00.000Z" }),
+  br("B", { status: "completed", createdAt: "2026-12-03T00:00:00.000Z", completedAt: "2026-12-04T00:00:00.000Z" }),
+  br("C", { status: "completed", createdAt: "2026-11-01T00:00:00.000Z", completedAt: "2026-11-20T00:00:00.000Z" }),
+  br("D", { status: "in_progress", meTooCount: 4 }),
+  br("E", { status: "scheduled", plannedDate: "2026-12-12" }),
+  br("F", { status: "pending", createdAt: "2026-11-30T16:00:00.000Z" }), // 한국 12/1 01시 → 12월 접수
+], boardNow);
+check("이번 달 접수·고친 곳·평균 일수·처리 중", board.received === 4 && board.fixed === 2 && board.avgDays === 2.5 && board.open === 3, JSON.stringify({ ...board, recentFixed: undefined, working: undefined }));
+check("최근 고친 곳은 최근 완료 순", board.recentFixed.map((r) => r.id).join() === "B,A,C");
+check("고치는 중은 날짜 정해진 것 먼저", board.working.map((r) => r.id).join() === "E,D,F");
+check("걸린 시간 문구", fixedInText("2026-12-01T00:00:00.000Z", "2026-12-01T05:00:00.000Z") === "당일" && fixedInText("2026-12-01T00:00:00.000Z", "2026-12-02T01:00:00.000Z") === "하루 만에" && fixedInText("2026-12-01T00:00:00.000Z", "2026-12-05T00:00:00.000Z") === "4일 만에");
 
 console.log(`\n${"=".repeat(60)}`);
 console.log(`통과 ${passed} / 실패 ${failed}`);

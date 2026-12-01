@@ -28,6 +28,8 @@ export interface PushRecord {
    * 같은 브라우저에서 학생 알림도 켰다면 한 기록에 함께 둔다.
    */
   staffAccountId?: string | null;
+  /** 담당 알림을 켠 기기가 아침 요약도 받을지. 없으면 받는다. */
+  staffDigest?: boolean;
   createdAt: string;
   updatedAt: string;
 }
@@ -130,11 +132,14 @@ export function upsertStaffPushRecord(
   list: PushRecord[],
   subscription: { endpoint: string; keys: { p256dh: string; auth: string } },
   accountId: string,
-  now = new Date().toISOString()
+  now = new Date().toISOString(),
+  /** 아침 요약을 받을지. 보내지 않으면(undefined) 지금 값을 그대로 둔다. */
+  digest?: boolean
 ): { list: PushRecord[]; changed: boolean } {
   const id = pushRecordId(subscription.endpoint);
   const existing = list.find((record) => record.id === id);
-  if (existing && existing.staffAccountId === accountId && existing.keys.p256dh === subscription.keys.p256dh && existing.keys.auth === subscription.keys.auth) {
+  const nextDigest = digest ?? (existing?.staffAccountId === accountId ? existing.staffDigest ?? true : true);
+  if (existing && existing.staffAccountId === accountId && (existing.staffDigest ?? true) === nextDigest && existing.keys.p256dh === subscription.keys.p256dh && existing.keys.auth === subscription.keys.auth) {
     return { list, changed: false };
   }
   const record: PushRecord = {
@@ -144,6 +149,7 @@ export function upsertStaffPushRecord(
     keys: subscription.keys,
     ownerTokenHashes: existing?.ownerTokenHashes ?? [],
     staffAccountId: accountId,
+    staffDigest: nextDigest,
     createdAt: existing?.createdAt ?? now,
     updatedAt: now,
   };
@@ -165,7 +171,7 @@ export function removePushPart(list: PushRecord[], endpoint: string, part: "stud
   if (part === "staff" && record.staffAccountId !== accountId) return { list, changed: false, kept: !emptyRecord(record) };
   const next: PushRecord = part === "student"
     ? { ...record, ownerTokenHashes: [], meTooHash: null }
-    : { ...record, staffAccountId: null };
+    : { ...record, staffAccountId: null, staffDigest: undefined };
   const kept = !emptyRecord(next);
   return { list: kept ? list.map((item) => (item.id === record.id ? next : item)) : list.filter((item) => item.id !== record.id), changed: true, kept };
 }
@@ -185,6 +191,17 @@ export function buildAssignPush(report: { id: string; schoolId?: string | null }
     body: `${report.id}${more > 0 ? ` 외 ${more}건` : ""}${assignedBy ? ` · 지정: ${assignedBy}` : ""}`,
     url: `/?view=staff${school}&report=${encodeURIComponent(report.id)}`,
     tag: `assign-${report.id}`,
+  };
+}
+
+/** 아침 요약 — 숫자만 담는다. 누르면 운영진 화면(내 담당이 있으면 그 탭)이 열린다. */
+export function buildDigestPush(digest: { body: string; schoolId: string | null; mine: number }, today: string): PushMessage {
+  const school = digest.schoolId ? `&school=${encodeURIComponent(digest.schoolId)}` : "";
+  return {
+    title: "오늘 할 일",
+    body: digest.body,
+    url: `/?view=staff${school}${digest.mine > 0 ? "&tab=mine" : ""}`,
+    tag: `digest-${today}`,
   };
 }
 
