@@ -22,6 +22,9 @@ import { feedbackPending } from "../utils/feedback";
 import { UPDATE_LABEL, type UpdateKind } from "../utils/reportUpdates";
 import { MyReportTools } from "./MyReportTools";
 import { MyImpactCard } from "./MyImpactCard";
+import { KnownIssuesPanel } from "./KnownIssuesPanel";
+import type { PublicNotice } from "../utils/notices";
+import { shortPlannedDate } from "../utils/plannedDate";
 
 export type ReportTab = "MINE" | "ALL";
 
@@ -42,6 +45,8 @@ interface ReportListViewProps {
   onRecoverReport?: (reportId: string, code: string) => Promise<string | null>;
   /** "내가 바꾼 학교" 카드에 쓰는 학교 이름 */
   schoolName?: string;
+  /** 학교가 걸어 둔 알려진 문제 안내 */
+  notices?: PublicNotice[];
 }
 
 const RISK_OPTIONS: RiskLevel[] = ["긴급", "높음", "중간", "낮음"];
@@ -60,6 +65,7 @@ export function ReportListView({
   updates,
   onRecoverReport,
   schoolName,
+  notices = [],
 }: ReportListViewProps) {
   const [tab, setTab] = useState<ReportTab>(initialTab);
 
@@ -258,6 +264,8 @@ export function ReportListView({
         <h1 className="text-[28px] leading-snug text-slate-900 sm:text-[32px]">신고 목록</h1>
         <p className="mt-1 text-[15px] text-slate-600">우리 학교에 들어온 신고와 처리 상황이에요. 누르면 자세히 볼 수 있어요.</p>
       </div>
+
+      {notices.length > 0 && <div className="print:hidden"><KnownIssuesPanel notices={notices} /></div>}
 
       {/* 탭 + 액션 버튼 */}
       <div className="flex flex-col sm:flex-row sm:items-end sm:justify-between gap-3 border-b border-slate-200 print:hidden">
@@ -479,6 +487,8 @@ export function ReportListView({
                       <RiskChip level={r.riskLevel ?? null} score={r.riskScore} />
                       {r.isMine && <span className="font-semibold text-blue-700">내 신고</span>}
                       {r.mergedInto && <span className="font-semibold text-slate-600">다른 신고와 합쳐짐</span>}
+                      {r.plannedDate && r.status !== "completed" && <span className="font-semibold text-cyan-800">{shortPlannedDate(r.plannedDate)} 고칠 예정</span>}
+                      {(r.resolutionPhotos?.length ?? 0) > 0 && <span className="font-semibold text-emerald-700">고친 뒤 사진</span>}
                       {(r.meTooCount ?? 0) > 0 && <span className="font-semibold text-rose-600">나도 겪었어요 {r.meTooCount}</span>}
                       {r.isMine && r.reporterReply && <span className="font-semibold text-indigo-700">학교 답변 있음</span>}
                       {r.isMine && feedbackPending(r) && <span className="font-semibold text-emerald-700">해결됐는지 알려주세요</span>}

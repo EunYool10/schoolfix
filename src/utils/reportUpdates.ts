@@ -12,22 +12,25 @@ export interface UpdateSource {
   status: string;
   moderationStatus?: string | null;
   reporterReplyAt?: string | null;
+  plannedDate?: string | null;
 }
 
 export interface SeenSnapshot {
   status: string;
   moderation: string;
   replyAt: string;
+  /** 조치 예정일. 이 값이 생기기 전에 기억한 신고에는 없다. */
+  planned?: string;
 }
 
-export type UpdateKind = "status" | "reply" | "published";
+export type UpdateKind = "status" | "reply" | "published" | "plan";
 
 const STORAGE_KEY = "schoolfix_seen_reports_v1";
 /** 기억해 둘 신고 수. 오래된 것부터 지운다. */
 const MAX_ENTRIES = 300;
 
 export function snapshotOf(r: UpdateSource): SeenSnapshot {
-  return { status: r.status, moderation: r.moderationStatus ?? "approved", replyAt: r.reporterReplyAt ?? "" };
+  return { status: r.status, moderation: r.moderationStatus ?? "approved", replyAt: r.reporterReplyAt ?? "", planned: r.plannedDate ?? "" };
 }
 
 /** 마지막으로 본 뒤 무엇이 바뀌었는지. 바뀐 게 없거나 처음 보는 신고면 빈 배열 */
@@ -38,6 +41,7 @@ export function changesSince(seen: SeenSnapshot | undefined, r: UpdateSource): U
   if (now.replyAt && now.replyAt !== seen.replyAt) kinds.push("reply");
   if (now.status !== seen.status) kinds.push("status");
   if (seen.moderation === "held" && now.moderation !== "held") kinds.push("published");
+  if (now.planned && now.planned !== (seen.planned ?? "")) kinds.push("plan");
   return kinds;
 }
 
@@ -45,6 +49,7 @@ export const UPDATE_LABEL: Record<UpdateKind, string> = {
   reply: "학교 답변",
   status: "상태 변경",
   published: "공개됨",
+  plan: "고칠 날짜",
 };
 
 export function loadSeen(): Record<string, SeenSnapshot> {

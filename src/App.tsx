@@ -40,6 +40,7 @@ import { getDeviceToken, loadOwnerTokens, saveOwnerToken, saveRecoveryCode } fro
 import { changesSince, loadSeen, markSeen, rememberNew, type UpdateKind } from "./utils/reportUpdates";
 import { syncPush } from "./utils/push";
 import { lazyScreen } from "./utils/lazyScreen";
+import type { PublicNotice } from "./utils/notices";
 
 type View = "SCHOOL_SELECT" | "HOME" | "NEW_REPORT" | "REPORTS" | "STAFF";
 
@@ -65,6 +66,11 @@ export default function App() {
   const [reportsTab, setReportsTab] = useState<"MINE" | "ALL">("ALL");
   /** 알림을 누르고 들어와 열어야 할 신고 (/?view=report&id=…) */
   const [pendingReportId, setPendingReportId] = useState<string | null>(null);
+  /** 담당 알림을 누르고 들어와 운영진 화면에서 열어야 할 신고 (/?view=staff&report=…) */
+  const [pendingStaffReportId, setPendingStaffReportId] = useState<string | null>(null);
+  const clearPendingStaffReport = useCallback(() => setPendingStaffReportId(null), []);
+  /** 학교가 걸어 둔 알려진 문제 안내 */
+  const [notices, setNotices] = useState<PublicNotice[]>([]);
   const riskRefreshAttempts = useRef(0);
   const riskRefreshSchoolId = useRef("");
 
@@ -161,9 +167,18 @@ export default function App() {
       //  /?view=report&id=…&school=…   → 그 신고 상세 ("진짜 고쳐졌나요?" 알림)
       const params = new URLSearchParams(window.location.search);
       const linkView = params.get("view");
-      const linkedSchool = linkView === "mine" || linkView === "report" ? available.find((school) => school.id === params.get("school")) : undefined;
+      const linkedSchool = linkView === "mine" || linkView === "report" || linkView === "staff" ? available.find((school) => school.id === params.get("school")) : undefined;
       const linkedReportId = linkView === "report" ? params.get("id") : null;
       if (params.has("view")) window.history.replaceState(null, "", window.location.pathname);
+      //  /?view=staff&school=…&report=…  → 운영진 화면에서 그 신고 (담당 알림)
+      if (linkedSchool && linkView === "staff") {
+        setSelectedSchool(linkedSchool);
+        try { localStorage.setItem("schoolfix_selected_school_v1", linkedSchool.id); } catch { /* school remains selected in memory */ }
+        const staffReportId = params.get("report");
+        if (staffReportId && /^REP-\d{8}-\d{4,}$/.test(staffReportId)) setPendingStaffReportId(staffReportId);
+        setView("STAFF");
+        return;
+      }
       if (linkedSchool) {
         setSelectedSchool(linkedSchool);
         try { localStorage.setItem("schoolfix_selected_school_v1", linkedSchool.id); } catch { /* school remains selected in memory */ }
@@ -207,10 +222,22 @@ export default function App() {
     return () => { cancelled = true; };
   }, [selectedSchool]);
 
+  /** 알려진 문제 안내 — 실패해도 신고는 그대로 할 수 있으니 조용히 넘어간다. */
+  const fetchNotices = useCallback(async () => {
+    if (!selectedSchool) { setNotices([]); return; }
+    const schoolId = selectedSchool.id;
+    try {
+      const res = await fetch(`/api/schools/${encodeURIComponent(schoolId)}/notices`);
+      const json = await res.json();
+      if (currentSchoolIdRef.current === schoolId && json.ok) setNotices(Array.isArray(json.data) ? json.data : []);
+    } catch { /* keep the last notices */ }
+  }, [selectedSchool]);
+
   useEffect(() => {
     fetchReports();
     fetchMyReports();
-  }, [fetchReports, fetchMyReports]);
+    void fetchNotices();
+  }, [fetchReports, fetchMyReports, fetchNotices]);
 
   /**
    * 위험도 채점은 서버가 백그라운드로 돌린다.
@@ -240,7 +267,8 @@ export default function App() {
   const refreshAll = useCallback(() => {
     fetchReports(true);
     fetchMyReports();
-  }, [fetchReports, fetchMyReports]);
+    void fetchNotices();
+  }, [fetchReports, fetchMyReports, fetchNotices]);
 
   /** 신고 등록 */
   const handleSubmitReport = async (data: SubmitReportPayload): Promise<SubmitReportResult> => {
@@ -449,6 +477,7 @@ export default function App() {
                 existingReports={allReportsMarked}
                 onOpenReport={openReport}
                 onReportsChanged={refreshAll}
+                notices={notices}
               />
             )}
 
@@ -466,10 +495,11 @@ export default function App() {
                 updates={myUpdates}
                 onRecoverReport={handleRecoverReport}
                 schoolName={selectedSchool.schoolName}
+                notices={notices}
               />
             )}
             {view === "STAFF" && (
-              <StaffPortal schoolId={selectedSchool.id} schoolName={selectedSchool.schoolName} reports={allReportsMarked} onRefresh={refreshAll} />
+              <StaffPortal schoolId={selectedSchool.id} schoolName={selectedSchool.schoolName} reports={allReportsMarked} onRefresh={refreshAll} initialReportId={pendingStaffReportId} onInitialReportOpened={clearPendingStaffReport} />
             )}
             </Suspense>
             </>}

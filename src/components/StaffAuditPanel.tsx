@@ -32,6 +32,8 @@ const ACTION_LABEL: Record<string, string> = {
   "device.unblock": "검토 대상 기기 해제",
   "settings.notifications": "알림 설정 변경",
   "settings.templates": "자주 쓰는 문구 변경",
+  "notice.create": "알려진 문제 안내 올림",
+  "notice.delete": "알려진 문제 안내 내림",
 };
 const ROLE_LABEL: Record<string, string> = { owner: "총괄", admin: "관리자", staff: "운영진", teacher: "교사" };
 const CATEGORIES: Array<[string, string]> = [["all", "전체"], ["report", "신고 삭제·복구"], ["account", "계정·총괄"], ["backup", "백업"], ["login", "로그인"], ["etc", "기타"]];
