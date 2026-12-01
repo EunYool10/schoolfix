@@ -67,6 +67,8 @@ export interface SubmitReportPayload {
   clarifySessionId?: string | null;
   /** 소음 문제일 때 휴대폰으로 잰 소음 (숫자만) */
   noise?: NoiseMeasurement | null;
+  /** 학교만 보기 — 공개 목록·통계에 나오지 않는다 */
+  private?: boolean;
 }
 
 export interface SubmitReportResult {
@@ -143,6 +145,8 @@ export function StudentReportView({
   const [roomName, setRoomName] = useState("");
   const [category, setCategory] = useState<string>("");
   const [description, setDescription] = useState<string>("");
+  /** 학교만 보기 — 다른 학생에게 보이지 않게 접수 (몰래카메라 의심·괴롭힘 장소처럼 공개하기 곤란한 문제) */
+  const [schoolOnly, setSchoolOnly] = useState(false);
   const [draftReady, setDraftReady] = useState(false);
   const [draftRestored, setDraftRestored] = useState(false);
   const [draftSavedAt, setDraftSavedAt] = useState<number | null>(null);
@@ -507,9 +511,11 @@ export function StudentReportView({
       clarifySessionId: sessionId,
       // 소음은 "소음 문제" 를 골랐을 때만 보낸다. 다른 종류로 바꿨으면 화면에도 보이지 않으므로 보내지 않는다.
       noise: category.trim() === "소음 문제" ? noise : null,
+      private: schoolOnly,
     });
 
     if (res.success && res.report) {
+      setSchoolOnly(false);
       setCompletedReport(res.report);
       setCompletedRecoveryCode(res.recoveryCode ?? null);
       clearSessionDraft(reportDraftKey);
@@ -654,6 +660,9 @@ export function StudentReportView({
           <p className="mx-auto mt-2 max-w-md text-sm leading-relaxed text-slate-600">
             {completedReport.moderationStatus === "held" ? "안전성 확인이 필요한 내용이나 이미지가 포함되어 공개가 보류됐습니다. 운영진 검토 후 처리되며, 접수번호로 상태를 확인할 수 있어요." : "보내주신 내용은 담당자가 확인합니다. 접수번호를 저장해 두면 진행 상황을 다시 확인할 수 있어요."}
           </p>
+          {completedReport.visibility === "private" && (
+            <p className="mx-auto mt-3 inline-flex max-w-md items-center gap-1.5 text-sm font-semibold text-slate-700"><EyeOff className="h-4 w-4 shrink-0" />학교만 보는 신고예요. 다른 학생에게는 보이지 않아요.</p>
+          )}
 
           <div className="mx-auto mt-7 max-w-sm rounded-2xl border border-blue-100 bg-blue-50/80 px-5 py-4 text-center">
             <span className="text-xs font-semibold text-slate-500">내 접수번호</span>
@@ -1092,6 +1101,18 @@ export function StudentReportView({
           */}
 
           <div className="space-y-4 pt-7">
+            {/* 학교만 보기 — 공개하기 곤란한 신고. 접수를 막지 않고 공개 범위만 좁힌다. */}
+            <label className={`flex cursor-pointer items-start gap-3 rounded-2xl border px-4 py-3.5 transition ${schoolOnly ? "border-slate-500 bg-slate-50" : "border-slate-200 bg-white hover:border-slate-300"}`}>
+              <input type="checkbox" checked={schoolOnly} onChange={(event) => setSchoolOnly(event.target.checked)} className="mt-0.5 h-5 w-5 shrink-0 accent-slate-700" />
+              <span className="min-w-0">
+                <span className="flex items-center gap-1.5 text-[15px] font-bold text-slate-900"><EyeOff className="h-4 w-4 text-slate-500" />학교만 보기</span>
+                <span className="mt-0.5 block break-keep text-xs leading-relaxed text-slate-600">
+                  몰래카메라가 의심되거나 괴롭힘이 일어나는 장소처럼 <strong>다른 학생에게 보이면 곤란한 문제</strong>일 때 골라 주세요. 신고 목록·통계에 나오지 않고 담당 선생님·운영진과 이 기기의 ‘내 신고’에서만 볼 수 있어요. ‘나도 겪었어요’는 받을 수 없어요.
+                </span>
+                <span className="mt-1 block text-xs font-semibold text-rose-700">지금 위험한 상황이면 신고와 함께 바로 선생님께 알리거나 112에 신고하세요.</span>
+              </span>
+            </label>
+
             {/*
               AI 추가 확인 (§19).
 
