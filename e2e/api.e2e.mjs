@@ -493,6 +493,9 @@ async function mainScenarios(server, storage) {
   check("공개 목록·상세에 없음", !(await call("GET", `/api/reports?schoolId=${SCHOOL}`)).json.data.some((r) => r.id === secretId) && (await call("GET", `/api/reports/${secretId}?schoolId=${SCHOOL}`)).status === 404);
   const secretMine = (await call("POST", "/api/reports/mine", { schoolId: SCHOOL, tokens: [secret.json.ownerToken] })).json.data;
   check("신고한 학생의 내 신고에는 보임", secretMine.length === 1 && secretMine[0].visibility === "private");
+  const allBoard = await call("GET", "/api/board");
+  const allBoardText = JSON.stringify(allBoard.json);
+  check("전체 학교 현황판: 학교만 보는 신고·신고 내용·담당자는 안 나감", allBoard.status === 200 && allBoard.json.data.schools.length > 1 && !allBoardText.includes(secretId) && !/"(description|assignee|resolutionNote|reporterReply|riskLevel|staffNotes|meTooHashes)"/.test(allBoardText), allBoardText.slice(0, 200));
   check("교사 화면에는 보임", (await call("GET", `/api/staff/reports?schoolId=${SCHOOL}`, undefined, ctx.kim)).json.data.some((r) => r.id === secretId));
   check("공감 받지 않음", (await call("POST", `/api/reports/${secretId}/me-too`, { schoolId: SCHOOL, deviceToken: "d".repeat(64) })).status === 404);
   const dupForSecret = await call("POST", "/api/reports", report({ locationDetail: "별관 2층 남자 화장실", description: "별관 2층 화장실에 이상한 물건이 있어요." }));
