@@ -75,6 +75,7 @@ import { filterReports, parseFilterQuery } from "./src/utils/reportFilter";
 import { RISK_LEVELS } from "./server/api/riskAnalysis";
 import { lastNotifyResult, sendApplicationNotification, sendMonthlyNotification, sendNewReportNotification, sendTestNotification, sendText, sendUrgentNotification, webhookChannel, type MonthlySchoolSummary } from "./server/api/notify";
 import { buildMonthlyReport, monthKey, shiftMonth } from "./src/utils/monthlyStats";
+import { summarizeSchools, type BoardItem } from "./src/utils/statusBoard";
 import { computeSla } from "./src/utils/sla";
 import { feedbackPending } from "./src/utils/feedback";
 import { findRecurrence, type Recurrence } from "./src/utils/recurrence";
@@ -3524,6 +3525,41 @@ app.delete("/api/staff/reports/:id/resolution-photos/:month/:file", async (req, 
 function publicNotice(notice: SchoolNotice) {
   return { id: notice.id, locationType: notice.locationType, place: notice.place, text: notice.text, until: notice.until, createdAt: notice.createdAt };
 }
+
+/** 전체 학교 현황판용 — 화면에 필요한 값만 골라 담는다(신고 내용·담당자·위험도·처리 메모는 내보내지 않는다). */
+function toBoardItem(r: StoredReport): BoardItem {
+  const school = findSchool(r.schoolId);
+  const photo = r.resolutionPhotos?.[0];
+  return {
+    id: r.id,
+    schoolId: r.schoolId ?? "",
+    schoolName: school?.schoolName ?? r.schoolName ?? "",
+    title: maskProfanity(r.title ?? "").text,
+    location: r.location,
+    locationType: r.locationType ?? r.location,
+    locationDetail: r.locationDetail ?? null,
+    category: r.category,
+    status: r.status,
+    createdAt: r.createdAt,
+    completedAt: r.completedAt ?? null,
+    plannedDate: r.plannedDate ?? null,
+    meTooCount: (r.meTooHashes?.length ?? 0) + (r.mergedFrom?.length ?? 0),
+    resolutionPhotos: photo ? [{ url: `/api/photos/${photo.id}` }] : [],
+  };
+}
+
+/**
+ * 현황판 숫자와 목록 — 누구나. 지원하는 모든 학교를 한 번에 주고, ?schoolId= 를 붙이면 그 학교만 준다.
+ * 공개 신고만 센다(학교만 보는 신고·공개 보류·삭제한 신고 제외).
+ */
+app.get("/api/board", rateLimit("board", { windowMs: 10 * 60 * 1000, max: 300, message: "현황판을 너무 자주 불렀습니다. 잠시 후 다시 시도해주세요." }), (req, res) => {
+  const only = req.query.schoolId === undefined ? null : findSchool(req.query.schoolId);
+  if (only === undefined) return safeError(res, 404, "지원 중인 학교를 찾을 수 없습니다.");
+  const schools = (only ? [only] : loadSchools()).map(({ id, schoolName }) => ({ id, name: schoolName }));
+  const items = loadPublicReports().filter((report) => !only || report.schoolId === only.id).map(toBoardItem);
+  res.setHeader("Cache-Control", "public, max-age=30");
+  return res.json({ ok: true, data: summarizeSchools(items, schools) });
+});
 
 app.get("/api/schools/:schoolId/notices", (req, res) => {
   const school = findSchool(req.params.schoolId);
