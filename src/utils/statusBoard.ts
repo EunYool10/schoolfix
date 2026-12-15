@@ -68,6 +68,44 @@ export function summarizeBoard<T extends BoardReport>(reports: T[], now = Date.n
   };
 }
 
+/** 전체 학교 현황판에 나가는 신고 한 건 — 화면에 필요한 것만. 신고 내용·담당자·위험도·처리 메모는 넣지 않는다. */
+export interface BoardItem extends BoardReport {
+  schoolId: string;
+  schoolName: string;
+}
+
+export interface SchoolBoardRow {
+  id: string;
+  name: string;
+  received: number;
+  fixed: number;
+  avgDays: number | null;
+  open: number;
+}
+
+/** GET /api/board 의 data */
+export interface AllSchoolsBoard extends BoardSummary<BoardItem> {
+  updatedAt: string;
+  /** 학교별 숫자 — 처리 중이 많은 학교 먼저 */
+  schools: SchoolBoardRow[];
+}
+
+/** 여러 학교를 한꺼번에 — 전체 숫자와 목록, 학교별 숫자 */
+export function summarizeSchools(reports: BoardItem[], schools: Array<{ id: string; name: string }>, now = Date.now(), limit = 6): AllSchoolsBoard {
+  const bySchool = new Map<string, BoardItem[]>();
+  for (const report of reports) bySchool.set(report.schoolId, [...(bySchool.get(report.schoolId) ?? []), report]);
+  return {
+    ...summarizeBoard(reports, now, limit),
+    updatedAt: new Date(now).toISOString(),
+    schools: schools
+      .map(({ id, name }) => {
+        const { received, fixed, avgDays, open } = summarizeBoard(bySchool.get(id) ?? [], now, 0);
+        return { id, name, received, fixed, avgDays, open };
+      })
+      .sort((a, b) => b.open - a.open || b.received - a.received || b.fixed - a.fixed),
+  };
+}
+
 /** "3일 만에" · "하루 만에" · "당일" */
 export function fixedInText(createdAt: string, completedAt: string): string {
   const days = Math.floor((Date.parse(completedAt) - Date.parse(createdAt)) / DAY_MS);
