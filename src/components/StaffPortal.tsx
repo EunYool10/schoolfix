@@ -174,7 +174,8 @@ export function StaffPortal({ schoolId, schoolName, reports, onRefresh, initialR
   }, [displayedReports, isMine]);
 
   // "내 담당" 은 개인 계정일 때만, "다시 고장" 은 해당 신고가 있을 때만(또는 그 탭을 보고 있을 때) 보여 준다.
-  const reportTabs = REPORT_TABS.filter((tab) => (tab.filter !== "mine" || myName) && (tab.filter !== "recurring" || summary.recurring > 0 || statusFilter === "recurring"));
+  // "공개 전 검토" 는 운영진만 한다 — 교사에게는 공개 보류 신고가 오지 않아 늘 0건이다.
+  const reportTabs = REPORT_TABS.filter((tab) => (tab.filter !== "mine" || myName) && (tab.filter !== "moderation-held" || role === "staff") && (tab.filter !== "recurring" || summary.recurring > 0 || statusFilter === "recurring"));
 
   const visibleReports = useMemo(() => {
     const query = search.trim().toLocaleLowerCase();
@@ -718,6 +719,8 @@ export function StaffPortal({ schoolId, schoolName, reports, onRefresh, initialR
         setSchoolApplications([]);
         setBlockedDevices([]);
         setActiveSection("reports");
+        // 앞서 운영진이 "공개 전 검토" 를 보다 나갔으면, 교사 화면에 없는 탭이 골라진 채로 남지 않게 한다.
+        setStatusFilter((current) => (current === "moderation-held" ? "open" : current));
       } else if (!json.isAdmin && (activeSection === "accounts" || activeSection === "backup")) {
         setActiveSection("reports");
       }

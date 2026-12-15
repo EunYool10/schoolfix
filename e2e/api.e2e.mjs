@@ -144,6 +144,124 @@ const report = (extra = {}) => ({
 
 // --- 시나리오 ---------------------------------------------------------------------
 
+/**
+ * 운영진 화면 주소의 권한표 — server.ts 의 /api/staff/* 주소는 모두 아래 셋 중 하나에 있어야 한다.
+ * 새 주소를 만들고 여기에 적지 않으면 테스트가 실패한다(교사에게 열려도 되는지 한 번 정하고 넘어가게).
+ */
+const STAFF_ONLY_ROUTES = {
+  "GET /api/staff/audit": {},
+  "GET /api/staff/accounts": {},
+  "POST /api/staff/accounts": { body: { username: "sneaky", displayName: "몰래", role: "admin", password: "sneaky-pass-1" } },
+  "PATCH /api/staff/accounts/:id": { id: "account", body: { role: "admin" } },
+  "DELETE /api/staff/accounts/:id": { id: "account" },
+  "POST /api/staff/accounts/:id/owner": { id: "account" },
+  "GET /api/staff/backup": {},
+  "GET /api/staff/backups": {},
+  "POST /api/staff/backups": {},
+  "GET /api/staff/backups/file": {},
+  "POST /api/staff/restore": { body: {} },
+  "GET /api/staff/school-applications": {},
+  "PATCH /api/staff/school-applications/:id": { body: { status: "done" } },
+  "DELETE /api/staff/school-applications/:id": {},
+  "GET /api/staff/moderation": {},
+  "PATCH /api/staff/reports/:id/moderation": { id: "report", body: { action: "approve" } },
+  "POST /api/staff/reports/:id/spam": { id: "report" },
+  "DELETE /api/staff/reports/:id": { id: "report", body: { reason: "교사가 지우기" } },
+  "GET /api/staff/deleted-reports": {},
+  "POST /api/staff/reports/:id/restore": { id: "deleted" },
+  "DELETE /api/staff/deleted-reports/:id": { id: "deleted" },
+  "GET /api/staff/blocked-reporters": {},
+  "DELETE /api/staff/blocked-reporters/:id": {},
+  "GET /api/staff/notifications": {},
+  "PATCH /api/staff/notifications": { body: { urgent: false } },
+  "POST /api/staff/notifications/test": {},
+  "POST /api/staff/notifications/monthly": { body: { month: "2026-01" } },
+  "GET /api/staff/schools": {},
+  "POST /api/staff/schools": { body: { schoolName: "몰래 만든 학교" } },
+  "DELETE /api/staff/schools/:id": {},
+  "POST /api/staff/reports/:id/merge": { id: "report", body: { targetId: "REP-20260101-0001" } },
+  "PUT /api/staff/reply-templates": { body: { templates: [] } },
+};
+/** 교사도 쓰지만 소속 학교 것만 되는 주소 */
+const OWN_SCHOOL_ROUTES = [
+  "GET /api/staff/reports",
+  "PATCH /api/staff/reports/:id",
+  "POST /api/staff/reports/bulk",
+  "POST /api/staff/reports/:id/make-private",
+  "POST /api/staff/reports/:id/notes",
+  "DELETE /api/staff/reports/:id/notes/:noteId",
+  "POST /api/staff/reports/:id/resolution-photos",
+  "DELETE /api/staff/reports/:id/resolution-photos/:month/:file",
+  "GET /api/staff/assignee-names",
+  "GET /api/staff/notices",
+  "POST /api/staff/notices",
+  "DELETE /api/staff/notices/:id",
+  "GET /api/staff/inspections",
+  "POST /api/staff/inspections",
+  "PATCH /api/staff/inspections/:id",
+  "DELETE /api/staff/inspections/:id",
+  "POST /api/staff/inspections/:id/check",
+];
+/** 로그인한 본인 것만 다루거나, 로그인 자체를 위한 주소 */
+const OWN_SESSION_ROUTES = [
+  "GET /api/staff/session",
+  "POST /api/staff/login",
+  "POST /api/staff/teacher-login",
+  "POST /api/staff/logout",
+  "POST /api/staff/me/password",
+  "POST /api/staff/push/subscribe",
+  "POST /api/staff/push/status",
+  "POST /api/staff/push/digest-test",
+  "POST /api/staff/push/unsubscribe",
+  "GET /api/staff/reply-templates",
+];
+
+/** 교사(개인 계정·학교 공용 비밀번호)와 로그인하지 않은 사람이 운영진 기능을 쓸 수 없는지 주소마다 확인한다. */
+async function staffAccessScenarios(call, ctx) {
+  section("권한: 교사는 운영진 기능을 쓸 수 없음");
+  const source = fs.readFileSync(path.join(ROOT, "server.ts"), "utf8");
+  const inServer = [...source.matchAll(/app\.(get|post|put|patch|delete)\(\s*["'`](\/api\/staff\/[^"'`]+)["'`]/g)].map((m) => `${m[1].toUpperCase()} ${m[2]}`);
+  const listed = [...Object.keys(STAFF_ONLY_ROUTES), ...OWN_SCHOOL_ROUTES, ...OWN_SESSION_ROUTES];
+  const unlisted = inServer.filter((route) => !listed.includes(route));
+  const gone = listed.filter((route) => !inServer.includes(route));
+  check("운영진 화면 주소가 모두 권한표에 있음", inServer.length > 0 && unlisted.length === 0, unlisted.join(", "));
+  check("권한표에 없어진 주소가 남아 있지 않음", gone.length === 0, gone.join(", "));
+
+  const ids = { account: ctx["id_kim.t"], report: ctx.r3, deleted: ctx.r4 };
+  const request = (route, cookie, { id, body } = {}) => {
+    const [method, pattern] = route.split(" ");
+    const url = pattern.replace(":id", ids[id] ?? "none").replace(/:[a-zA-Z]+/g, "none");
+    return call(method, `${url}?schoolId=${SCHOOL}`, method === "GET" ? undefined : body, cookie);
+  };
+  const notDenied = async (routes, cookie) => {
+    const open = [];
+    for (const route of routes) {
+      const res = await request(route, cookie, STAFF_ONLY_ROUTES[route]);
+      if (res.status !== 401 && res.status !== 403) open.push(`${route} → ${res.status}`);
+    }
+    return open;
+  };
+
+  const shared = await call("POST", "/api/staff/teacher-login", { schoolId: SCHOOL, password: "teacher-pass-1" });
+  check("학교 공용 비밀번호 로그인 = 교사", shared.json.role === "teacher" && !shared.json.isAdmin && shared.json.schoolId === SCHOOL);
+  const viaStaffTab = await call("POST", "/api/staff/login", { username: "kim.t", password: "kim.t-pass-1" });
+  check("교사 계정은 운영진 탭으로 로그인해도 교사", viaStaffTab.json.role === "teacher" && !viaStaffTab.json.isAdmin && viaStaffTab.json.schoolId === SCHOOL);
+
+  const before = JSON.stringify((await call("GET", `/api/staff/reports?schoolId=${SCHOOL}`, undefined, ctx.ops)).json.data);
+  const staffOnly = Object.keys(STAFF_ONLY_ROUTES);
+  for (const [who, cookie] of [["교사 개인 계정", ctx.kim], ["교사 공용 비밀번호", shared.cookie], ["로그인하지 않은 사람", undefined]]) {
+    const open = await notDenied(staffOnly, cookie);
+    check(`${who}: 운영진 전용 주소 ${staffOnly.length}개 모두 거부`, open.length === 0, open.join(", "));
+  }
+  for (const [who, cookie] of [["다른 학교 교사", ctx.lee], ["로그인하지 않은 사람", undefined]]) {
+    const open = await notDenied(OWN_SCHOOL_ROUTES, cookie);
+    check(`${who}: 학교 신고 관리 주소 ${OWN_SCHOOL_ROUTES.length}개 모두 거부`, open.length === 0, open.join(", "));
+  }
+  const accounts = (await call("GET", "/api/staff/accounts", undefined, ctx.adm2)).json.data;
+  check("거부된 요청은 계정을 바꾸지 않음", accounts.length === 5 && accounts.find((a) => a.username === "kim.t")?.role === "teacher", JSON.stringify(accounts.map((a) => [a.username, a.role])));
+  check("거부된 요청은 신고를 바꾸지 않음", JSON.stringify((await call("GET", `/api/staff/reports?schoolId=${SCHOOL}`, undefined, ctx.ops)).json.data) === before);
+}
+
 async function mainScenarios(server, storage) {
   const { call } = server;
   const ctx = {};
@@ -241,9 +359,8 @@ async function mainScenarios(server, storage) {
   check("검토 대기 신고 삭제 (개인 계정)", (await call("PATCH", `/api/staff/reports/${heldAgain.json.data.id}/moderation?schoolId=${SCHOOL}`, { action: "reject" }, ctx.ops)).status === 200);
   deleted = await call("GET", `/api/staff/deleted-reports?schoolId=${SCHOOL}`, undefined, ctx.adm2);
   check("검토 후 삭제도 누가 했는지 남음", deleted.json.data.find((r) => r.id === heldAgain.json.data.id)?.deletedBy?.name === "ops 님");
-  for (const [label, url] of [["삭제된 신고", `/api/staff/deleted-reports?schoolId=${SCHOOL}`], ["운영 기록", "/api/staff/audit"], ["백업 목록", "/api/staff/backups"], ["계정 목록", "/api/staff/accounts"]]) {
-    check(`교사는 ${label} 접근 불가`, (await call("GET", url, undefined, ctx.kim)).status === 401);
-  }
+
+  await staffAccessScenarios(call, ctx);
 
   section("학생 추가 설명");
   const noToken = await call("POST", `/api/reports/${ctx.r2}/followups`, { schoolId: SCHOOL, tokens: [], text: "아직 그대로예요." });
