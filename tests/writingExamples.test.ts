@@ -36,8 +36,8 @@ check("들어올 때마다 다양하게 나옴", new Set(seeds.map((seed) => pic
 check("학교 기본 장소 종류마다 예시가 있음", ["교실", "복도", "화장실", "계단", "급식실", "체육관", "운동장", "도서관", "특별실", "기타"]
   .every((type) => WRITING_EXAMPLES.some((example) => example.type === type)));
 
-check("창의경영고 복도는 세부 위치 선택", isDetailOptional("cem-h", "복도"));
-check("창의경영고 운동장은 세부 위치 선택", isDetailOptional("cem-h", "운동장"));
+check("창의경영고 복도·운동장·도서관·급식실·체육관은 세부 위치를 묻지 않음", ["복도", "운동장", "도서관", "급식실", "체육관"].every((type) => isDetailOptional("cem-h", type)));
+check("창의경영고 교실·특별실은 세부 위치 필요", !isDetailOptional("cem-h", "교실") && !isDetailOptional("cem-h", "특별실"));
 check("창의경영고 화장실은 세부 위치 필요", !isDetailOptional("cem-h", "화장실"));
 check("다른 학교 복도는 세부 위치 필요", !isDetailOptional("kmit-h", "복도"));
 check("학교·장소가 없으면 필요", !isDetailOptional(null, "복도") && !isDetailOptional("cem-h", undefined));
