@@ -25,6 +25,7 @@ const ReportListView = lazyScreen(loadReportListView);
 const ReportDetailModal = lazyScreen(loadReportDetailModal);
 const StaffPortal = lazyScreen(() => import("./components/StaffPortal").then((m) => m.StaffPortal));
 const StatusBoardView = lazyScreen(() => import("./components/StatusBoardView").then((m) => m.StatusBoardView));
+const AllSchoolsBoardView = lazyScreen(() => import("./components/StatusBoardView").then((m) => m.AllSchoolsBoardView));
 const ServicePolicyDialog = lazyScreen(() => import("./components/ServicePolicyDialog").then((m) => m.ServicePolicyDialog));
 const CreditsDialog = lazyScreen(() => import("./components/CreditsDialog").then((m) => m.CreditsDialog));
 
@@ -43,7 +44,7 @@ import { syncPush } from "./utils/push";
 import { lazyScreen } from "./utils/lazyScreen";
 import type { PublicNotice } from "./utils/notices";
 
-type View = "SCHOOL_SELECT" | "HOME" | "NEW_REPORT" | "REPORTS" | "STAFF" | "BOARD";
+type View = "SCHOOL_SELECT" | "HOME" | "NEW_REPORT" | "REPORTS" | "STAFF" | "BOARD" | "BOARD_ALL";
 
 interface ToastState {
   id: string;
@@ -172,6 +173,11 @@ export default function App() {
       const linkView = params.get("view");
       const linkedSchool = linkView === "mine" || linkView === "report" || linkView === "staff" || linkView === "board" ? available.find((school) => school.id === params.get("school")) : undefined;
       const linkedReportId = linkView === "report" ? params.get("id") : null;
+      //  /?view=board&school=all → 전체 학교 현황판.
+      if (linkView === "board" && params.get("school") === "all") {
+        setView("BOARD_ALL");
+        return;
+      }
       //  /?view=board&school=…  → 공개 현황판. TV 에 띄워 두고 새로고침해도 그대로이도록 주소를 남긴다.
       if (linkedSchool && linkView === "board") {
         setSelectedSchool(linkedSchool);
@@ -459,6 +465,16 @@ export default function App() {
   };
 
   // 현황판은 머리글·바닥글 없이 화면 전체를 쓴다(현관 TV·게시판 모니터용).
+  if (view === "BOARD_ALL") {
+    return (
+      <Suspense fallback={<ScreenLoading />}>
+        <AllSchoolsBoardView
+          weatherSchoolId={schools[0]?.id ?? ""}
+          onExit={() => { window.history.replaceState(null, "", window.location.pathname); setView("SCHOOL_SELECT"); }}
+        />
+      </Suspense>
+    );
+  }
   if (view === "BOARD" && selectedSchool) {
     return (
       <Suspense fallback={<ScreenLoading />}>
