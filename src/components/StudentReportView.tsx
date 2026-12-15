@@ -213,7 +213,7 @@ export function StudentReportView({
   // 작성 예시(회색 안내 문구) — 신고서에 들어올 때마다 새로 뽑고, 장소 종류를 고르면 그 장소 예시로 바꾼다.
   const [exampleSeed, setExampleSeed] = useState(() => Math.random());
   const writingExample = useMemo(() => pickWritingExample(location, exampleSeed), [location, exampleSeed]);
-  // 세부 위치 없이도 접수되는 장소 (창의경영고 복도·운동장)
+  // 세부 위치를 묻지 않는 장소 (창의경영고 복도·운동장 등) — '세부 위치' 칸을 숨긴다
   const detailOptional = isDetailOptional(school.id, location);
   const showPlaceExtras = placeExtrasOpen || Boolean(buildingName || floor || roomName);
 
@@ -850,8 +850,7 @@ export function StudentReportView({
                 e.currentTarget.blur();
                 setLocation(newLoc);
                 setShowLocationInfoModal(false);
-                // 세부 위치 없이도 되는 장소(창의경영고 복도·운동장)는 묻지 않는다.
-                if (locationNeedsReview && !isDetailOptional(school.id, newLoc)) window.setTimeout(() => setShowLocationInfoModal(true), 0);
+                if (locationNeedsReview) window.setTimeout(() => setShowLocationInfoModal(true), 0);
                 setLocationId("");
                 setLocationDetail("");
                 if (newLoc !== "교실") { setDepartment(""); setGrade(""); setClassName(""); }
@@ -887,15 +886,15 @@ export function StudentReportView({
             {location && <KnownIssuesPanel notices={notices} locationType={location} />}
             {location && matchingLocations.length > 0 && <div className="mt-4">
               <label htmlFor="field-verified-location" className="mb-1 block text-xs font-semibold text-slate-700">세부 장소 목록 <span className="font-normal text-slate-500">(선택)</span></label>
-              <select id="field-verified-location" value={locationId} onChange={(e) => { setLocationId(e.target.value); if (e.target.value) setLocationDetail(""); clearFieldError("location"); }} className="h-11 w-full rounded-lg border border-slate-300 bg-white px-3.5 text-sm"><option value="">목록에서 선택하거나 아래에 직접 입력</option>{matchingLocations.map((item) => <option key={item.id} value={item.id}>{item.name}{item.count ? ` (${item.count}실)` : ""}{item.verificationStatus === "official" ? " · 공식 확인" : " · 확인 필요"}</option>)}</select>
+              <select id="field-verified-location" value={locationId} onChange={(e) => { setLocationId(e.target.value); if (e.target.value) setLocationDetail(""); clearFieldError("location"); }} className="h-11 w-full rounded-lg border border-slate-300 bg-white px-3.5 text-sm"><option value="">{detailOptional ? "안 골라도 돼요" : "목록에서 선택하거나 아래에 직접 입력"}</option>{matchingLocations.map((item) => <option key={item.id} value={item.id}>{item.name}{item.count ? ` (${item.count}실)` : ""}{item.verificationStatus === "official" ? " · 공식 확인" : " · 확인 필요"}</option>)}</select>
             </div>}
-            {location && <div className="mt-4">
+            {location && !detailOptional && <div className="mt-4">
               <div className="flex items-center justify-between mb-1">
                 <label
                   htmlFor="field-location-detail"
                   className="block text-xs font-semibold text-slate-700"
                 >
-                  {location === "기타" ? "목록에 없는 위치를 설명해 주세요" : "세부 위치"} <span className="font-normal text-slate-500">{locationId ? "(목록에서 선택됨)" : detailOptional ? "(선택)" : "(직접 입력)"}</span>
+                  {location === "기타" ? "목록에 없는 위치를 설명해 주세요" : "세부 위치"} <span className="font-normal text-slate-500">{locationId ? "(목록에서 선택됨)" : "(직접 입력)"}</span>
                 </label>
                 <span className="text-[11px] text-slate-400">{locationDetail.length}/150자</span>
               </div>
@@ -1253,8 +1252,8 @@ export function StudentReportView({
           <section role="dialog" aria-modal="true" aria-labelledby="location-info-title" className="w-full max-w-md rounded-3xl bg-white p-6 shadow-2xl">
             <div className="flex items-start gap-3">
               <div>
-                <h2 id="location-info-title" className="font-display text-xl text-slate-900">세부 위치를 알려 주세요</h2>
-                <p className="mt-2 text-sm leading-relaxed text-slate-600">이 장소의 세부 시설 정보는 확인되지 않았어요. 알고 있는 건물·층·시설명을 아래에 적어 주세요. 모르는 정보는 추측해서 입력하지 않아도 됩니다.</p>
+                <h2 id="location-info-title" className="font-display text-xl text-slate-900">{detailOptional ? "세부 위치는 안 적어도 돼요" : "세부 위치를 알려 주세요"}</h2>
+                <p className="mt-2 text-sm leading-relaxed text-slate-600">{detailOptional ? "이 장소는 고르기만 하고 바로 넘어가면 돼요. 어디쯤인지 알려 주고 싶으면 문제 설명에 함께 적어 주세요." : "이 장소의 세부 시설 정보는 확인되지 않았어요. 알고 있는 건물·층·시설명을 아래에 적어 주세요. 모르는 정보는 추측해서 입력하지 않아도 됩니다."}</p>
               </div>
             </div>
             <button type="button" autoFocus onClick={() => setShowLocationInfoModal(false)} className="mt-5 min-h-11 w-full rounded-xl bg-blue-600 px-4 py-2.5 text-sm font-bold text-white hover:bg-blue-700">확인</button>
