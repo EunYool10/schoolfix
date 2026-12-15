@@ -410,12 +410,17 @@ export function StudentReportView({
   };
 
   /** 비슷한 신고 찾기에 쓰는 지금까지 적은 위치·문제 종류 */
-  const similarDraft = useMemo(() => ({
-    locationType: location,
-    locationId: locationId || null,
-    category: category || null,
-    placeText: [locations.find((item) => item.id === locationId)?.name, locationDetail, buildingName, floor, location === "교실" ? className : "", roomName].filter(Boolean).join(" "),
-  }), [location, locationId, category, locations, locationDetail, buildingName, floor, className, roomName]);
+  const similarDraft = useMemo(() => {
+    const picked = locations.find((item) => item.id === locationId);
+    // '보통교실 (23실)' 처럼 여러 실을 묶은 항목은 같은 걸 골라도 같은 곳이 아니다.
+    const single = picked && (picked.count ?? 1) <= 1 ? picked : null;
+    return {
+      locationType: location,
+      locationId: single?.id ?? null,
+      category: category || null,
+      placeText: [single?.name, locationDetail, buildingName, floor, location === "교실" ? className : "", roomName].filter(Boolean).join(" "),
+    };
+  }, [location, locationId, category, locations, locationDetail, buildingName, floor, className, roomName]);
 
   const handleResetForm = () => {
     setTitle("");
@@ -987,7 +992,8 @@ export function StudentReportView({
               </p>
             )}
             {category === "소음 문제" && <div className="mt-4"><NoiseMeter value={noise} onChange={setNoise} /></div>}
-            <SimilarReportsPanel draft={similarDraft} reports={existingReports} schoolId={school.id} onOpenReport={onOpenReport} onReportsChanged={onReportsChanged} />
+            {/* 문제 종류를 고르기 전에는 같은 문제인지 알 수 없다 */}
+            {category && <SimilarReportsPanel draft={similarDraft} reports={existingReports} schoolId={school.id} onOpenReport={onOpenReport} onReportsChanged={onReportsChanged} />}
           </div>
 
           {/* 3. Problem Description */}
