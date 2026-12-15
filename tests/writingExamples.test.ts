@@ -3,7 +3,7 @@
  */
 
 import { WRITING_EXAMPLES, pickWritingExample } from "../src/data/writingExamples";
-import { isDetailOptional } from "../src/data/locationRules";
+import { isDetailOptional, picksFromListOnly } from "../src/data/locationRules";
 
 let passed = 0;
 let failed = 0;
@@ -39,6 +39,7 @@ check("학교 기본 장소 종류마다 예시가 있음", ["교실", "복도",
 check("창의경영고 복도·운동장·도서관·급식실·체육관은 세부 위치를 묻지 않음", ["복도", "운동장", "도서관", "급식실", "체육관"].every((type) => isDetailOptional("cem-h", type)));
 check("창의경영고 교실·특별실은 세부 위치 필요", !isDetailOptional("cem-h", "교실") && !isDetailOptional("cem-h", "특별실"));
 check("창의경영고 화장실은 세부 위치 필요", !isDetailOptional("cem-h", "화장실"));
+check("목록에서 고르기만 하는 학교는 창의경영고", picksFromListOnly("cem-h") && !picksFromListOnly("kmit-h") && !picksFromListOnly(null));
 check("다른 학교 복도는 세부 위치 필요", !isDetailOptional("kmit-h", "복도"));
 check("학교·장소가 없으면 필요", !isDetailOptional(null, "복도") && !isDetailOptional("cem-h", undefined));
 

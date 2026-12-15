@@ -8,6 +8,13 @@ const DETAIL_OPTIONAL: Record<string, readonly string[]> = {
   "cem-h": ["복도", "운동장", "도서관", "급식실", "체육관"],
 };
 
+/** 장소 목록에서 고르기만 하는 학교 — 목록이 있는 장소에서는 '세부 위치' 칸 대신 목록만 보이고, 목록에 없을 때만 적는다. */
+const LIST_ONLY_SCHOOLS: readonly string[] = ["cem-h"];
+
+export function picksFromListOnly(schoolId: string | null | undefined): boolean {
+  return Boolean(schoolId) && LIST_ONLY_SCHOOLS.includes(schoolId as string);
+}
+
 export function isDetailOptional(schoolId: string | null | undefined, locationType: string | null | undefined): boolean {
   if (!schoolId || typeof locationType !== "string") return false;
   return DETAIL_OPTIONAL[schoolId]?.includes(locationType.trim()) ?? false;
