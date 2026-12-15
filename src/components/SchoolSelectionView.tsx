@@ -33,6 +33,9 @@ interface Props {
 
 function SchoolLogo({ school, selected }: { school: School; selected: boolean }) {
   const [failed, setFailed] = useState(false);
+  // Google favicon 서비스는 sz를 크게 요청해도 원본(대부분 16×16, 29×30)을 그대로 준다.
+  // 작은 아이콘을 칸 전체로 늘리면 깨져 보이므로, 원본이 작으면 작게 그린다.
+  const [small, setSmall] = useState(false);
   // 학교마다 favicon.ico를 제공하지 않거나 실제 로고가 다른 경로에 있어,
   // 공식 홈페이지의 favicon을 조회하는 서비스로 로고를 가져온다.
   const officialLogo = school.id === "gahs-h"
@@ -45,9 +48,15 @@ function SchoolLogo({ school, selected }: { school: School; selected: boolean })
         <img
           src={officialLogo}
           alt={`${school.schoolName} 학교 로고`}
-          className="h-full w-full object-contain p-1.5"
+          className={small ? "h-6 w-6 object-contain" : "h-full w-full object-contain p-1.5"}
           loading="lazy"
+          decoding="async"
           referrerPolicy="no-referrer"
+          onLoad={(event) => {
+            const { naturalWidth, naturalHeight } = event.currentTarget;
+            if (!naturalWidth || !naturalHeight) setFailed(true);
+            else setSmall(Math.max(naturalWidth, naturalHeight) < 48);
+          }}
           onError={() => setFailed(true)}
         />
       ) : <Building2 className={`h-6 w-6 ${selected ? "text-blue-700" : "text-blue-600"}`} />}
