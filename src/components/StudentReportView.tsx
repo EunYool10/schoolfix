@@ -11,7 +11,7 @@ import {
 } from "../types";
 import { findTemplateBlanks, type TemplateBlank } from "../data/formExamples";
 import { pickWritingExample } from "../data/writingExamples";
-import { isDetailOptional } from "../data/locationRules";
+import { isDetailOptional, picksFromListOnly } from "../data/locationRules";
 import { PhotoRedactor } from "./PhotoRedactor";
 import { NoiseMeter } from "./NoiseMeter";
 import type { NoiseMeasurement } from "../utils/noise";
@@ -119,6 +119,9 @@ interface FieldErrors {
   attachment?: string;
 }
 
+/** 세부 장소 목록에서 '목록에 없어요 (직접 적기)' 를 고른 값 — 실제 장소 id 가 아니다 */
+const TYPE_DETAIL = "__type__";
+
 export function StudentReportView({
   school,
   locations,
@@ -213,8 +216,12 @@ export function StudentReportView({
   // 작성 예시(회색 안내 문구) — 신고서에 들어올 때마다 새로 뽑고, 장소 종류를 고르면 그 장소 예시로 바꾼다.
   const [exampleSeed, setExampleSeed] = useState(() => Math.random());
   const writingExample = useMemo(() => pickWritingExample(location, exampleSeed), [location, exampleSeed]);
-  // 세부 위치 없이도 접수되는 장소 (창의경영고 복도·운동장)
+  // 세부 위치를 묻지 않는 장소 (창의경영고 복도·운동장 등) — '세부 위치' 칸을 숨긴다
   const detailOptional = isDetailOptional(school.id, location);
+  // 장소 목록이 있으면 고르기만 한다 (창의경영고) — '목록에 없어요' 를 고를 때만 '세부 위치' 칸이 나온다
+  const listOnly = !detailOptional && matchingLocations.length > 0 && picksFromListOnly(school.id);
+  const [typingDetail, setTypingDetail] = useState(false);
+  const showDetailInput = typingDetail || (!detailOptional && !listOnly);
   const showPlaceExtras = placeExtrasOpen || Boolean(buildingName || floor || roomName);
 
   // Keep a lightweight draft in this tab only. Attachments and AI clarification are never stored.
@@ -236,6 +243,7 @@ export function StudentReportView({
           setTitle(typeof draft.title === "string" ? draft.title : "");
           setLocation(typeof draft.location === "string" ? draft.location : "");
           setLocationDetail(typeof draft.locationDetail === "string" ? draft.locationDetail : "");
+          setTypingDetail(Boolean(draft.locationDetail));
           setLocationId(typeof draft.locationId === "string" ? draft.locationId : "");
           setBuildingName(typeof draft.buildingName === "string" ? draft.buildingName : "");
           setFloor(typeof draft.floor === "string" ? draft.floor : "");
@@ -414,6 +422,7 @@ export function StudentReportView({
     setLocation("");
     setLocationId("");
     setLocationDetail("");
+    setTypingDetail(false);
     setBuildingName(""); setFloor(""); setDepartment(""); setGrade(""); setClassName(""); setRoomName("");
     setCategory("");
     setDescription("");
@@ -457,7 +466,13 @@ export function StudentReportView({
     // 1. Location Validation
     const hasManualLocation = [locationDetail, buildingName, floor, location === "교실" ? className : "", roomName].some((value) => value.trim());
     if (!location || !location.trim() || (!locationId && !hasManualLocation && !isDetailOptional(school.id, location))) {
-      errors.location = "위치 유형을 선택하고 세부 위치를 선택하거나 직접 입력해주세요.";
+      errors.location = !listOnly
+        ? "위치 유형을 선택하고 세부 위치를 선택하거나 직접 입력해주세요."
+        : typingDetail
+          ? "세부 위치를 적어 주세요."
+          : location === "교실"
+            ? "세부 장소를 목록에서 고르거나 반을 적어 주세요."
+            : "세부 장소를 목록에서 골라 주세요. 찾는 곳이 없으면 '목록에 없어요'를 고르면 적을 수 있어요.";
     }
 
     // 2. Category Validation
@@ -534,7 +549,7 @@ export function StudentReportView({
       setDescription("");
       setCategory("");
       setLocation("");
-      setLocationId(""); setLocationDetail(""); setBuildingName(""); setFloor(""); setDepartment(""); setGrade(""); setClassName(""); setRoomName("");
+      setLocationId(""); setLocationDetail(""); setTypingDetail(false); setBuildingName(""); setFloor(""); setDepartment(""); setGrade(""); setClassName(""); setRoomName("");
       resetClarify();
       setFieldErrors({});
       setGlobalError(null);
@@ -850,10 +865,11 @@ export function StudentReportView({
                 e.currentTarget.blur();
                 setLocation(newLoc);
                 setShowLocationInfoModal(false);
-                // 세부 위치 없이도 되는 장소(창의경영고 복도·운동장)는 묻지 않는다.
+                // 세부 위치를 묻지 않는 장소는 안내 창 없이 넘어간다.
                 if (locationNeedsReview && !isDetailOptional(school.id, newLoc)) window.setTimeout(() => setShowLocationInfoModal(true), 0);
                 setLocationId("");
                 setLocationDetail("");
+                setTypingDetail(false);
                 if (newLoc !== "교실") { setDepartment(""); setGrade(""); setClassName(""); }
                 clearFieldError("location");
                 resetClarify();
@@ -886,16 +902,23 @@ export function StudentReportView({
 
             {location && <KnownIssuesPanel notices={notices} locationType={location} />}
             {location && matchingLocations.length > 0 && <div className="mt-4">
-              <label htmlFor="field-verified-location" className="mb-1 block text-xs font-semibold text-slate-700">세부 장소 목록 <span className="font-normal text-slate-500">(선택)</span></label>
-              <select id="field-verified-location" value={locationId} onChange={(e) => { setLocationId(e.target.value); if (e.target.value) setLocationDetail(""); clearFieldError("location"); }} className="h-11 w-full rounded-lg border border-slate-300 bg-white px-3.5 text-sm"><option value="">목록에서 선택하거나 아래에 직접 입력</option>{matchingLocations.map((item) => <option key={item.id} value={item.id}>{item.name}{item.count ? ` (${item.count}실)` : ""}{item.verificationStatus === "official" ? " · 공식 확인" : " · 확인 필요"}</option>)}</select>
+              <label htmlFor="field-verified-location" className="mb-1 block text-xs font-semibold text-slate-700">세부 장소 목록{!listOnly && <span className="font-normal text-slate-500"> (선택)</span>}</label>
+              <select id="field-verified-location" value={listOnly && typingDetail ? TYPE_DETAIL : locationId} onChange={(e) => {
+                const typing = e.target.value === TYPE_DETAIL;
+                setTypingDetail(typing);
+                setLocationId(typing ? "" : e.target.value);
+                // 칸이 숨겨지면 적던 글도 비운다 — 안 보이는 글이 함께 접수되지 않게.
+                if (!typing && (e.target.value || listOnly)) setLocationDetail("");
+                clearFieldError("location");
+              }} className="h-11 w-full rounded-lg border border-slate-300 bg-white px-3.5 text-sm"><option value="">{detailOptional ? "안 골라도 돼요" : listOnly ? "목록에서 골라 주세요" : "목록에서 선택하거나 아래에 직접 입력"}</option>{matchingLocations.map((item) => <option key={item.id} value={item.id}>{item.name}{item.count ? ` (${item.count}실)` : ""}{item.verificationStatus === "official" ? " · 공식 확인" : " · 확인 필요"}</option>)}{listOnly && <option value={TYPE_DETAIL}>목록에 없어요 (직접 적기)</option>}</select>
             </div>}
-            {location && <div className="mt-4">
+            {location && showDetailInput && <div className="mt-4">
               <div className="flex items-center justify-between mb-1">
                 <label
                   htmlFor="field-location-detail"
                   className="block text-xs font-semibold text-slate-700"
                 >
-                  {location === "기타" ? "목록에 없는 위치를 설명해 주세요" : "세부 위치"} <span className="font-normal text-slate-500">{locationId ? "(목록에서 선택됨)" : detailOptional ? "(선택)" : "(직접 입력)"}</span>
+                  {location === "기타" ? "목록에 없는 위치를 설명해 주세요" : "세부 위치"} <span className="font-normal text-slate-500">{locationId ? "(목록에서 선택됨)" : "(직접 입력)"}</span>
                 </label>
                 <span className="text-[11px] text-slate-400">{locationDetail.length}/150자</span>
               </div>
