@@ -22,7 +22,7 @@ export function SimilarReportsPanel({ draft, reports, schoolId, onOpenReport, on
   if (similar.length === 0) return null;
 
   return (
-    <section aria-label="비슷한 신고" className="rounded-2xl border border-amber-200 bg-amber-50/70 p-4">
+    <section aria-label="비슷한 신고" className="mt-4 rounded-2xl border border-amber-200 bg-amber-50/70 p-4">
       <p className="flex items-center gap-1.5 text-sm font-extrabold text-amber-950">
         <Copy className="h-4 w-4" /> 같은 문제가 이미 신고되어 있을 수 있어요
       </p>
