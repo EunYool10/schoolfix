@@ -8,8 +8,6 @@
 
 <sub>그림은 예시 학교와 예시 신고로 찍었습니다.</sub>
 
-SchoolFix는 학교나 교육청의 공식 민원 창구가 아닙니다. 화재나 부상처럼 지금 위험한 일은 가까운 선생님이나 119·112에 먼저 알려 주세요.
-
 ## 신고하는 방법
 
 1. 학교를 고릅니다. 초·중·고 54곳을 지원하고(2026년 12월 기준), 없는 학교는 추가를 신청할 수 있습니다.
@@ -112,5 +110,5 @@ PR을 올리면 GitHub Actions가 타입 검사, 빌드, 모든 테스트를 돌
 
 ## 문의
 
-- **버그와 의견**: [Issues](https://github.com/EunYool10/schoolfix/issues)에 남겨 주세요. 누구나 볼 수 있는 곳이니 학생 이름이나 신고 내용은 적지 말아 주세요.
-- **보안 문제**: Issues 대신 [비공개로 신고](https://github.com/EunYool10/schoolfix/security/advisories/new)해 주세요.
+- **버그와 의견**: [Issues](https://github.com/EunYool10/schoolfix/issues)
+- **보안 문제**: [비공개 신고](https://github.com/EunYool10/schoolfix/security/advisories/new)
