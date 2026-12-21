@@ -70,6 +70,7 @@ import {
   type ClarifySession,
 } from "./server/api/reportClarify";
 import { maskProfanity, maskTerms } from "./src/security/profanityFilter";
+import { mergeReportEdits, type ReportEdits } from "./server/api/reportEdits";
 import { ISSUE_CATEGORIES } from "./src/types";
 import { filterReports, parseFilterQuery } from "./src/utils/reportFilter";
 import { RISK_LEVELS } from "./server/api/riskAnalysis";
@@ -3162,16 +3163,19 @@ app.patch("/api/staff/reports/:id", async (req, res) => {
   // 조치 예정일 — 보내지 않으면(예전 화면) 그대로 두고, 빈 값이면 지운다.
   if (body.plannedDate !== undefined && body.plannedDate !== null && typeof body.plannedDate !== "string") return safeError(res, 400, "조치 예정일 형식이 올바르지 않습니다.");
   const plannedDate: string | null | undefined = body.plannedDate === undefined ? undefined : (body.plannedDate ?? "").trim() || null;
+  const sent: ReportEdits = { status: body.status, assignee, plannedDate, resolutionNote, reporterReply };
   const actor = historyActor(session);
-  let outcome: { error: 404 | 409 } | { error: 400; message: string } | { report: StoredReport; all: StoredReport[]; statusFrom: string; replied: boolean; assigned: boolean; planned: string | null };
+  let outcome: { error: 404 | 409 } | { error: "conflict"; fields: string[] } | { error: 400; message: string } | { report: StoredReport; all: StoredReport[]; statusFrom: string; replied: boolean; assigned: boolean; planned: string | null };
   try {
     outcome = await withReportsLock(async () => {
       const all = loadAllReports();
       const report = all.find((item) => item.id === id && item.schoolId === school.id && !item.deletedAt);
       if (!report) return { error: 404 as const };
       if (report.moderationStatus === "held") return { error: 409 as const };
-      if (plannedDate) {
-        const problem = plannedDateError(plannedDate, kstToday(), report.plannedDate ?? null);
+      const { edits, conflicts } = mergeReportEdits(sent, body.base, report);
+      if (conflicts.length) return { error: "conflict" as const, fields: conflicts };
+      if (edits.plannedDate) {
+        const problem = plannedDateError(edits.plannedDate, kstToday(), report.plannedDate ?? null);
         if (problem) return { error: 400 as const, message: problem };
       }
 
@@ -3179,20 +3183,20 @@ app.patch("/api/staff/reports/:id", async (req, res) => {
       const statusFrom = report.status;
       let replied = false;
       let planned: string | null = null;
-      applyStatus(report, body.status, actor, now);
-      const assigned = applyAssignee(report, assignee, actor, now);
-      if (plannedDate !== undefined && (report.plannedDate ?? null) !== plannedDate) {
-        addHistory(report, { ...actor, action: "plan", from: report.plannedDate ?? null, to: plannedDate }, now);
-        report.plannedDate = plannedDate;
-        planned = plannedDate;
+      if (edits.status !== undefined) applyStatus(report, edits.status as StoredReport["status"], actor, now);
+      const assigned = edits.assignee !== undefined && applyAssignee(report, edits.assignee ?? "", actor, now);
+      if (edits.plannedDate !== undefined && (report.plannedDate ?? null) !== edits.plannedDate) {
+        addHistory(report, { ...actor, action: "plan", from: report.plannedDate ?? null, to: edits.plannedDate }, now);
+        report.plannedDate = edits.plannedDate;
+        planned = edits.plannedDate;
       }
-      if (reporterReply !== undefined && (report.reporterReply ?? "") !== reporterReply) {
-        addHistory(report, { ...actor, action: "reply", to: reporterReply ? "작성" : "삭제" }, now);
-        report.reporterReply = reporterReply || null;
-        report.reporterReplyAt = reporterReply ? now : null;
-        replied = Boolean(reporterReply);
+      if (edits.reporterReply !== undefined && (report.reporterReply ?? "") !== edits.reporterReply) {
+        addHistory(report, { ...actor, action: "reply", to: edits.reporterReply ? "작성" : "삭제" }, now);
+        report.reporterReply = edits.reporterReply || null;
+        report.reporterReplyAt = edits.reporterReply ? now : null;
+        replied = Boolean(edits.reporterReply);
       }
-      report.resolutionNote = resolutionNote || null;
+      if (edits.resolutionNote !== undefined) report.resolutionNote = edits.resolutionNote || null;
       report.updatedAt = now;
       await saveReports(all);
       return { report, all, statusFrom, replied, assigned, planned };
@@ -3202,6 +3206,7 @@ app.patch("/api/staff/reports/:id", async (req, res) => {
   }
   if ("error" in outcome) {
     if (outcome.error === 400) return safeError(res, 400, outcome.message);
+    if (outcome.error === "conflict") return safeError(res, 409, `그사이 다른 사람이 ${outcome.fields.join(", ")} 칸을 바꿨습니다. 쓰던 내용을 복사해 두고 새로고침한 뒤 다시 저장해주세요.`);
     return outcome.error === 404
       ? safeError(res, 404, "해당 신고를 찾을 수 없습니다.")
       : safeError(res, 409, "먼저 안전성 검토에서 신고를 승인해주세요.");

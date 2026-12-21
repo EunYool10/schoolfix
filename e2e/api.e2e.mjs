@@ -410,6 +410,15 @@ async function mainScenarios(server, storage) {
   dupMine = (await call("POST", "/api/reports/mine", { schoolId: SCHOOL, tokens: [dupOwner] })).json.data;
   check("합쳐진 내 신고의 상태도 원래 신고를 따라감", dupMine[0]?.status === "assigned" && dupMine[0]?.assignee === "행정실");
 
+  // 두 사람이 같은 신고를 열어 둔 상태: 화면을 연 뒤에 담당자가 바뀌었다.
+  const openedAt = { status: "assigned", assignee: "행정실", plannedDate: null, resolutionNote: null, reporterReply: null };
+  const save = (edits) => call("PATCH", `/api/staff/reports/${extraId}?schoolId=${SCHOOL}`, { ...openedAt, resolutionNote: "", reporterReply: "", ...edits, base: openedAt }, ctx.kim);
+  const noteOnly = await save({ resolutionNote: "부품을 주문했어요" });
+  check("메모만 고쳐 저장하면 다른 사람이 바꾼 담당자가 남음", noteOnly.status === 200 && noteOnly.json.data.assignee === "시설팀" && noteOnly.json.data.resolutionNote === "부품을 주문했어요", JSON.stringify(noteOnly.json).slice(0, 200));
+  const clash = await save({ assignee: "보건실" });
+  check("같은 칸을 둘 다 바꿨으면 409 와 칸 이름", clash.status === 409 && clash.json.error.includes("담당자"), JSON.stringify(clash.json));
+  check("충돌한 저장은 아무것도 바꾸지 않음", (await call("GET", `/api/reports/${extraId}?schoolId=${SCHOOL}`)).json.data.assignee === "시설팀");
+
   const tpl = await call("GET", "/api/staff/reply-templates", undefined, ctx.kim);
   check("교사도 기본 문구를 받음 (수정 권한 없음)", tpl.status === 200 && tpl.json.data.length > 0 && tpl.json.canEdit === false);
   check("학생은 문구를 못 받음", (await call("GET", "/api/staff/reply-templates")).status === 401);

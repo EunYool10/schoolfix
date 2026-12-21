@@ -41,7 +41,7 @@
 | POST | `/api/reports/:id/feedback` | 소유 토큰 | 처리 완료 신고의 만족도 응답. 미해결이면 "확인 중"으로 되돌림 |
 | POST | `/api/reports/:id/followups` | 소유 토큰 (Rate Limit) | 추가 설명·사진(3장) 덧붙이기. 신고한 학생과 운영진·교사만 봄 |
 | GET | `/api/staff/reports?schoolId=...` | 운영진 또는 대상 학교 교사 세션 | 운영진 화면용 목록 (이력·학생 답변·반복 신고 정보 포함, 운영진은 보류 신고 포함) |
-| PATCH | `/api/staff/reports/:id` | 운영진 또는 대상 학교 교사 세션 | 신고 상태·담당자·조치 예정일(`plannedDate`, 빈 값이면 지움, 보내지 않으면 그대로)·처리 메모·학생 답변 변경. 교사는 소속 학교 신고만 수정 가능 |
+| PATCH | `/api/staff/reports/:id` | 운영진 또는 대상 학교 교사 세션 | 신고 상태·담당자·조치 예정일(`plannedDate`, 빈 값이면 지움, 보내지 않으면 그대로)·처리 메모·학생 답변 변경. 교사는 소속 학교 신고만 수정 가능. 화면을 열었을 때의 값(`base`)을 함께 보내면 고친 칸만 저장하고, 그사이 다른 사람이 같은 칸을 바꿨으면 409 |
 | GET | `/api/staff/moderation?schoolId=...` | 운영진 세션 | 공개 보류된 신고(검토 대기열) |
 | PATCH | `/api/staff/reports/:id/moderation?schoolId=...` | 운영진 세션 (거절은 개인 계정) | 보류 신고 승인(`approve`) 또는 거절(`reject`) |
 | GET | `/api/staff/school-applications` | 운영진 세션 | 학교 신청 메일함 |
