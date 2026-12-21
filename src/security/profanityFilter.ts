@@ -32,6 +32,8 @@ interface BlockedTerm {
   ambiguous?: boolean;
   /** 이 패턴에 걸리면 정상 표현으로 보고 통과시킨다. */
   exceptions?: RegExp[];
+  /** 일치한 곳 바로 뒤가 이 패턴이면 그 자리만 정상 단어로 본다. 같은 글의 다른 자리는 그대로 가린다. */
+  normalAfter?: RegExp;
 }
 
 /**
@@ -40,7 +42,8 @@ interface BlockedTerm {
  */
 const BLOCKED_TERMS: BlockedTerm[] = [
   // --- 심한 욕설 ---
-  { term: "시발", category: "severe_profanity" },
+  // "사용 시 발생", "동시발견", "시발점", "작동 시 발열" 은 정상이다. "시발생각", "시발점심" 처럼 욕 뒤에 다른 말이 붙은 것은 가린다.
+  { term: "시발", category: "severe_profanity", normalAfter: /^(생(?!각)|견|점(?!심)|역(?!시|겹)|송|표(?!정)|열(?!받)|목)/ },
   { term: "씨발", category: "severe_profanity" },
   { term: "시팔", category: "severe_profanity" },
   { term: "씨팔", category: "severe_profanity" },
@@ -115,11 +118,17 @@ const SEPARATOR_CLASS = "[\\s.\\-_*~^'\"`|/\\\\+=,:;!?()\\[\\]{}<>]";
  * 글자 사이 공백을 허용하다 보니 단어 경계에 걸리는 경우를 걸러낸다.
  * "아저씨 발", "형광등 신고", "있으니 미끄러워요" 는 앞 단어의 마지막 글자와
  * 다음 단어의 첫 글자가 이어져 금지어처럼 보일 뿐이다.
- * 일치 구간에 공백이 있고 첫 글자가 앞 음절에 붙어 있으면(= 단어 중간에서 시작) 무시한다.
+ * "3시 팔이 아팠어요" 처럼 앞이 숫자인 시각도 마찬가지다.
+ * 일치 구간에 공백이 있고 첫 글자가 앞 음절이나 숫자에 붙어 있으면(= 단어 중간에서 시작) 무시한다.
  * "씨 발" 처럼 단어 첫머리에서 시작하는 우회는 그대로 잡힌다.
  */
 function spansWordBoundary(text: string, index: number, match: string): boolean {
-  return /\s/.test(match) && index > 0 && /[가-힣]/.test(text[index - 1]);
+  return /\s/.test(match) && index > 0 && /[가-힣0-9]/.test(text[index - 1]);
+}
+
+/** 금지어와 글자만 겹친 정상 표현인지 */
+function isNormalWord(entry: BlockedTerm, text: string, index: number, match: string): boolean {
+  return spansWordBoundary(text, index, match) || Boolean(entry.normalAfter?.test(text.slice(index + match.length)));
 }
 
 /** 정규식 메타문자 이스케이프 */
@@ -201,7 +210,7 @@ export function checkProfanity(input: string | null | undefined): ProfanityResul
 
   for (const entry of COMPILED) {
     const hit = Array.from(normalized.matchAll(entry.regex)).some(
-      (m) => !spansWordBoundary(normalized, m.index ?? 0, m[0])
+      (m) => !isNormalWord(entry, normalized, m.index ?? 0, m[0])
     );
     if (!hit) continue;
 
@@ -258,7 +267,7 @@ export function maskProfanity(input: string | null | undefined): MaskResult {
 
     entry.regex.lastIndex = 0;
     text = text.replace(entry.regex, (match: string, offset: number, source: string) => {
-      if (spansWordBoundary(source, offset, match)) return match;
+      if (isNormalWord(entry, source, offset, match)) return match;
       count += 1;
       categories.add(entry.category);
       return MASK_TOKEN;
