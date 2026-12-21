@@ -18,6 +18,7 @@ import { buildMorningDigest, type DigestReport } from "../src/utils/digest";
 import { fixedInText, summarizeBoard, type BoardReport } from "../src/utils/statusBoard";
 import { addressPlace, cityFromAddress, describeWeather, roundCoordinates, sameRegion } from "../src/utils/weather";
 import { buildAssignPush, buildDigestPush, buildReportPush, buildVerifyPush, meTooRecipientsFor, recipientsFor, removePushPart, staffRecipientsFor, upsertPushRecord, upsertStaffPushRecord, type PushRecord } from "../server/api/pushNotify";
+import { mergeReportEdits } from "../server/api/reportEdits";
 import { findRecurrence, samePlace, type RecurrenceCandidate } from "../src/utils/recurrence";
 import { formatPlannedDate, isValidDate, kstToday, plannedDateError, plannedOverdue, shortPlannedDate } from "../src/utils/plannedDate";
 import { noticeInputError, noticesFor, pruneNotices, type SchoolNotice } from "../src/utils/notices";
@@ -238,6 +239,19 @@ check("담당 알림은 운영진 화면 그 신고로 열림", assignPush.url =
 const digestOn = upsertStaffPushRecord([], staffSub, "acc-1").list[0];
 const digestOff = upsertStaffPushRecord([digestOn], staffSub, "acc-1", undefined, false).list[0];
 check("아침 요약은 처음엔 받고, 끄면 꺼지고, 다시 켜도 그대로 유지", digestOn.staffDigest === true && digestOff.staffDigest === false && upsertStaffPushRecord([digestOff], staffSub, "acc-1").list[0].staffDigest === false);
+check("끈 아침 요약은 같은 기기에서 학생 알림을 켜도 꺼져 있음", upsertPushRecord([digestOff], staffSub, ["owner-hash"]).list[0].staffDigest === false);
+
+// ---------------------------------------------------------------------------
+console.log("\n[같은 신고를 여러 명이 저장할 때]");
+const opened = { status: "pending", assignee: null, plannedDate: null, resolutionNote: null, reporterReply: null };
+const changedByOther = { status: "in_progress", assignee: "시설팀", plannedDate: null, resolutionNote: "부품 주문", reporterReply: null };
+const replyOnly = mergeReportEdits({ status: "pending", assignee: "", plannedDate: null, resolutionNote: "", reporterReply: "확인했어요" }, opened, changedByOther);
+check("고친 칸만 저장하고 다른 사람이 바꾼 칸은 그대로", replyOnly.conflicts.length === 0 && JSON.stringify(replyOnly.edits) === JSON.stringify({ reporterReply: "확인했어요" }));
+const clash = mergeReportEdits({ status: "completed", assignee: "행정실", plannedDate: null, resolutionNote: "", reporterReply: "" }, opened, changedByOther);
+check("둘 다 바꾼 칸은 충돌로 알림", clash.conflicts.join() === "처리 상태,담당자");
+check("같은 값으로 바꿨으면 충돌이 아님", mergeReportEdits({ status: "in_progress" }, opened, changedByOther).conflicts.length === 0);
+check("칸을 비우는 것도 고친 것으로 봄", mergeReportEdits({ assignee: "" }, { ...opened, assignee: "시설팀" }, changedByOther).edits.assignee === "");
+check("예전 화면(base 없음)은 보낸 값을 모두 저장", Object.keys(mergeReportEdits({ status: "pending", assignee: "" }, undefined, changedByOther).edits).length === 2);
 
 // ---------------------------------------------------------------------------
 console.log("\n[정기 점검]");
