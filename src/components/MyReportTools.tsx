@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import type { FormEvent } from "react";
 import { BellOff, BellRing, KeyRound, Loader2 } from "lucide-react";
-import { currentSubscription, disablePush, enablePush, getPushConfig, isIosBrowserTab, pushSupported } from "../utils/push";
+import { disablePush, enablePush, getPushConfig, isIosBrowserTab, pushIsOn, pushSupported } from "../utils/push";
 
 interface MyReportToolsProps {
   /** 접수번호와 확인 코드로 다른 기기에서 접수한 신고를 불러온다. 성공하면 null, 실패하면 오류 문구 */
@@ -34,8 +34,8 @@ export function MyReportTools({ onRecover, myReportCount }: MyReportToolsProps) 
       if (cancelled || !config.enabled) return;
       setPushAvailable(true);
       if (pushSupported()) {
-        const subscription = await currentSubscription().catch(() => null);
-        if (!cancelled) setPushOn(Boolean(subscription) && Notification.permission === "granted");
+        const on = await pushIsOn();
+        if (!cancelled) setPushOn(on);
       }
     });
     return () => { cancelled = true; };

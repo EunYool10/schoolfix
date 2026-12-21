@@ -119,8 +119,8 @@ export function upsertPushRecord(
     keys: subscription.keys,
     ownerTokenHashes: merged,
     ...(nextMeToo ? { meTooHash: nextMeToo } : {}),
-    // 같은 브라우저에서 켠 운영진 담당 알림은 그대로 둔다.
-    ...(existing?.staffAccountId ? { staffAccountId: existing.staffAccountId } : {}),
+    // 같은 브라우저에서 켠 운영진 담당 알림과 아침 요약 설정은 그대로 둔다.
+    ...(existing?.staffAccountId ? { staffAccountId: existing.staffAccountId, staffDigest: existing.staffDigest } : {}),
     createdAt: existing?.createdAt ?? now,
     updatedAt: now,
   };
