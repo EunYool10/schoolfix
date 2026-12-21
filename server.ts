@@ -1203,9 +1203,20 @@ async function removePhotos(photos: StoredPhoto[] | undefined) {
 
 /** 화면에 내보내는 사진 목록. 예전 신고의 data URL 사진도 같은 모양으로 맞춘다. */
 function publicPhotos(r: StoredReport) {
-  const list = (r.photos ?? []).map((photo) => ({ url: `/api/photos/${photo.id}`, name: photo.name, size: photo.size }));
+  const list = (r.photos ?? []).map((photo) => ({ url: `/api/photos/${photo.id}`, name: photo.name ? maskProfanity(photo.name).text : photo.name, size: photo.size }));
   if (r.attachmentUrl) list.push({ url: r.attachmentUrl, name: r.attachmentName ?? null, size: r.attachmentSize ?? 0 });
   return list;
+}
+
+/**
+ * 화면에 내보내는 위험도 분석. AI 가 찾은 부적절한 표현의 원문 목록(offensive_terms)은 가리는 데만 쓰는 값이라 뺀다.
+ * 판단 이유와 되묻는 질문에 그 표현이 인용됐으면 함께 가린다.
+ */
+function publicRiskAnalysis(analysis: RiskAnalysis | null | undefined) {
+  if (!analysis) return null;
+  const { offensive_terms: terms, ...rest } = analysis;
+  const clean = (text: string) => maskTerms(maskProfanity(text).text, terms ?? []).text;
+  return { ...rest, reason: clean(rest.reason ?? ""), follow_up_question: rest.follow_up_question ? clean(rest.follow_up_question) : null };
 }
 
 /** 알림에 실을 사진(data URL). 접수 직후에는 받은 바이트를 그대로 쓴다. */
@@ -1225,30 +1236,32 @@ function photosAsAttachments(photos: IncomingPhoto[]) {
  * 이 DTO 는 화이트리스트 방식이라 그런 필드가 자동으로 걸러진다.
  */
 function toPublicReport(r: StoredReport) {
+  // 위치 칸도 학생이 직접 적으므로 제목·설명과 똑같이 거른다.
+  const masked = (value: string | null | undefined) => (value ? maskProfanity(value).text : null);
   return {
     id: r.id,
     schoolId: r.schoolId ?? "cem-h",
     schoolName: r.schoolName ?? loadSchools()[0]?.schoolName ?? "",
     locationId: r.locationId ?? null,
     locationType: r.locationType ?? r.location,
-    buildingName: r.buildingName ?? null,
-    floor: r.floor ?? null,
+    buildingName: masked(r.buildingName),
+    floor: masked(r.floor),
     department: r.department ?? null,
     grade: r.grade ?? null,
-    className: r.className ?? null,
-    roomName: r.roomName ?? null,
+    className: masked(r.className),
+    roomName: masked(r.roomName),
     // 저장된 과거 신고에도 필터 적용 전 원문이 남아 있을 수 있으므로
     // 공개 API로 내보낼 때 한 번 더 규칙 기반 필터를 적용한다.
     title: maskProfanity(r.title ?? "").text,
     location: r.location,
-    locationDetail: r.locationDetail ?? null,
+    locationDetail: masked(r.locationDetail),
     category: r.category,
     description: maskProfanity(r.description).text,
     status: r.status,
     moderationStatus: r.moderationStatus ?? "approved",
     riskLevel: r.riskAnalysis?.risk_level ?? null,
     riskScore: r.riskAnalysis?.risk_score ?? null,
-    riskAnalysis: r.riskAnalysis ?? null,
+    riskAnalysis: publicRiskAnalysis(r.riskAnalysis),
     photos: publicPhotos(r),
     resolutionPhotos: (r.resolutionPhotos ?? []).map((photo) => ({ url: `/api/photos/${photo.id}`, name: photo.name, size: photo.size })),
     assignee: r.assignee ?? null,
@@ -1290,13 +1303,15 @@ function toMyReport(r: StoredReport) {
  */
 function toMergedMyReport(dup: StoredReport, target: StoredReport) {
   const progress = toPublicReport(target);
+  // 합친 뒤에 원래 신고가 "학교만 보기" 로 바뀌었으면 진행 단계만 알려 준다. 제목·메모·사진·담당자는 그 신고의 내용이다.
+  const hidden = target.visibility === "private";
   return {
     ...toMyReport(dup),
     status: progress.status,
-    assignee: progress.assignee,
+    assignee: hidden ? null : progress.assignee,
     plannedDate: progress.plannedDate,
-    resolutionNote: progress.resolutionNote,
-    resolutionPhotos: progress.resolutionPhotos,
+    resolutionNote: hidden ? null : progress.resolutionNote,
+    resolutionPhotos: hidden ? [] : progress.resolutionPhotos,
     reviewedAt: progress.reviewedAt,
     assignedAt: progress.assignedAt,
     scheduledAt: progress.scheduledAt,
@@ -1304,7 +1319,7 @@ function toMergedMyReport(dup: StoredReport, target: StoredReport) {
     completedAt: progress.completedAt,
     meTooCount: progress.meTooCount,
     verification: progress.verification,
-    mergedInto: { id: target.id, title: progress.title },
+    mergedInto: { id: target.id, title: hidden ? null : progress.title },
     updatedAt: target.updatedAt > dup.updatedAt ? target.updatedAt : dup.updatedAt,
   };
 }
@@ -1351,6 +1366,11 @@ function maskedRecurrence(found: Recurrence | null): Recurrence | null {
 // 위험도 분석 연동 (riskAnalysis.ts 가 유일한 계산 출처)
 // ---------------------------------------------------------------------------
 
+/**
+ * 같은 곳의 같은 문제 신고 수와 이전 신고 본문.
+ * AI 의 판단 이유는 누구나 보는 신고에 그대로 실리므로, 본문은 공개된 신고 것만 넘긴다.
+ * 학교만 보는 신고는 건수로만 세고, 공개 보류 중인 신고는 세지 않는다.
+ */
 function buildRepeatContext(
   reports: StoredReport[],
   schoolId: string,
@@ -1364,9 +1384,11 @@ function buildRepeatContext(
       r.schoolId === schoolId &&
       r.location === location &&
       r.category === category &&
-      r.status !== "completed"
+      r.status !== "completed" &&
+      r.moderationStatus !== "held"
   );
-  return { count: matches.length, previous: matches.slice(0, 3).map((r) => r.description) };
+  const open = matches.filter((r) => r.visibility !== "private");
+  return { count: matches.length, previous: open.slice(0, 3).map((r) => maskProfanity(r.description).text) };
 }
 
 async function runRiskAnalysis(
@@ -1897,11 +1919,21 @@ async function verifyAccountLogin(username: string, password: unknown): Promise<
 /** 로그인 실패 제한 — 틀린 비밀번호만 센다. 학교 공용 IP 의 정상 로그인은 막지 않는다. */
 const loginFailures = failureLimit("staffLogin", LIMITS.staffLogin);
 
-function loginGate(req: express.Request, res: express.Response, next: express.NextFunction) {
-  const wait = loginFailures.blockedFor(req);
-  if (!wait) return next();
-  res.setHeader("Retry-After", String(wait));
-  return res.status(429).json({ ok: false, error: loginFailures.message });
+/** 비밀번호를 확인하는 경로를 감싼다. 확인이 끝날 때까지 시도 하나를 잡아 두어 동시에 보낸 시도도 한도 안에서만 확인한다. */
+function loginGuard(handler: (req: express.Request, res: express.Response) => Promise<unknown>) {
+  return async (req: express.Request, res: express.Response) => {
+    const wait = loginFailures.blockedFor(req);
+    const done = wait ? null : loginFailures.begin(req);
+    if (!done) {
+      res.setHeader("Retry-After", String(wait || 1));
+      return res.status(429).json({ ok: false, error: loginFailures.message });
+    }
+    try {
+      return await handler(req, res);
+    } finally {
+      done();
+    }
+  };
 }
 
 function loginFailed(req: express.Request, res: express.Response, message: string) {
@@ -1935,7 +1967,7 @@ app.get("/api/staff/session", (req, res) => {
  *  - 아이디를 비우거나 admin 이면 공용 비밀번호(STAFF_PASSWORD_HASH) — 관리자 권한
  *  - 그 밖의 아이디는 개인 계정. 교사 계정으로 들어오면 소속 학교만 관리한다.
  */
-app.post("/api/staff/login", loginGate, async (req, res) => {
+app.post("/api/staff/login", loginGuard(async (req, res) => {
   const username = normalizeUsername(req.body?.username);
   if (!username || username === MASTER_USERNAME) {
     if (!isStaffPasswordConfigured()) {
@@ -1953,14 +1985,14 @@ app.post("/api/staff/login", loginGate, async (req, res) => {
   if (!account) return loginFailed(req, res, "아이디 또는 비밀번호가 올바르지 않습니다.");
   touchLastLogin(account.id);
   return loginResponse(req, res, accountSession(account));
-});
+}));
 
 /**
  * 교사 로그인.
  *  - 아이디를 비우면 학교 공용 비밀번호(SCHOOL_TEACHER_PASSWORD_HASHES)
  *  - 아이디가 있으면 개인 계정. 교사 계정은 이 학교 소속이어야 한다.
  */
-app.post("/api/staff/teacher-login", loginGate, async (req, res) => {
+app.post("/api/staff/teacher-login", loginGuard(async (req, res) => {
   const school = findSchool(req.body?.schoolId);
   if (!school) return safeError(res, 400, "지원 중인 학교를 선택해주세요.");
   const username = normalizeUsername(req.body?.username);
@@ -1974,7 +2006,7 @@ app.post("/api/staff/teacher-login", loginGate, async (req, res) => {
   if (!isTeacherPasswordConfigured(school.id)) return safeError(res, 503, "이 학교의 교사 공용 비밀번호가 설정되지 않았습니다. 개인 계정이 있으면 아이디를 입력해주세요.");
   if (!await verifyTeacherPassword(req.body?.password, school.id)) return loginFailed(req, res, "학교 비밀번호가 올바르지 않습니다.");
   return loginResponse(req, res, { role: "teacher", accountId: null, name: `${school.schoolName} 교사(공용)`, schoolId: school.id });
-});
+}));
 
 app.post("/api/staff/logout", (req, res) => {
   staffSessions.revoke(readSessionToken(req));
@@ -1983,7 +2015,7 @@ app.post("/api/staff/logout", (req, res) => {
 });
 
 /** 개인 계정 사용자가 자기 비밀번호를 바꾼다. 다른 기기의 세션은 끝낸다. */
-app.post("/api/staff/me/password", loginGate, async (req, res) => {
+app.post("/api/staff/me/password", loginGuard(async (req, res) => {
   const session = sessionOf(req);
   if (!session) return safeError(res, 401, "로그인이 필요합니다.");
   if (!session.accountId) return safeError(res, 400, "공용 계정의 비밀번호는 환경변수에서 바꿔야 합니다.");
@@ -2009,7 +2041,7 @@ app.post("/api/staff/me/password", loginGate, async (req, res) => {
   staffSessions.revokeAccount(session.accountId, readSessionToken(req));
   audit(session, "account.password_change", current.username);
   return res.json({ ok: true });
-});
+}));
 
 /** 관리자가 아닌 상태로 남지 않도록, 켜진 관리자(총괄 포함)가 하나도 없게 되는 변경은 막는다. */
 function leavesNoAdmin(list: StaffAccount[]): boolean {
@@ -3537,7 +3569,7 @@ function toBoardItem(r: StoredReport): BoardItem {
     title: maskProfanity(r.title ?? "").text,
     location: r.location,
     locationType: r.locationType ?? r.location,
-    locationDetail: r.locationDetail ?? null,
+    locationDetail: r.locationDetail ? maskProfanity(r.locationDetail).text : null,
     category: r.category,
     status: r.status,
     createdAt: r.createdAt,
@@ -4487,6 +4519,14 @@ app.post("/api/reports", rateLimit("submit", LIMITS.submitReport), async (req, r
   //    대상은 추가 확인 답변까지 합쳐진 본문이다. 답변에 들어간 표현도 걸러야 한다.
   const maskedTitle = maskProfanity(req.body.title);
   const maskedDescription = maskProfanity(clarity.description);
+  // 직접 적은 위치도 공개 목록과 현황판에 그대로 나오므로 똑같이 가린다.
+  const maskedPlace = {
+    locationDetail: maskProfanity(clarity.locationDetail),
+    buildingName: maskProfanity(typeof req.body.buildingName === "string" ? req.body.buildingName.trim().slice(0, 100) : ""),
+    floor: maskProfanity(typeof req.body.floor === "string" ? req.body.floor.trim().slice(0, 40) : ""),
+    className: maskProfanity(className.slice(0, 40)),
+    roomName: maskProfanity(typeof req.body.roomName === "string" ? req.body.roomName.trim().slice(0, 100) : ""),
+  };
 
 
   try {
@@ -4517,18 +4557,25 @@ app.post("/api/reports", rateLimit("submit", LIMITS.submitReport), async (req, r
     //      치환은 서버가 수행한다. AI 가 고쳐 쓴 문장을 그대로 받으면
     //      신고 내용 자체가 바뀔 수 있기 때문이다.
     let aiMaskCount = 0;
+    const place = { locationDetail: maskedPlace.locationDetail.text, buildingName: maskedPlace.buildingName.text, floor: maskedPlace.floor.text, className: maskedPlace.className.text, roomName: maskedPlace.roomName.text };
     if (analysis && analysis.offensive_terms.length > 0) {
       const d = maskTerms(description, analysis.offensive_terms);
       const ti = maskTerms(title, analysis.offensive_terms);
       description = d.text;
       title = ti.text;
       aiMaskCount = d.count + ti.count;
+      for (const key of Object.keys(place) as Array<keyof typeof place>) {
+        const masked = maskTerms(place[key], analysis.offensive_terms);
+        place[key] = masked.text;
+        aiMaskCount += masked.count;
+      }
     }
 
-    const maskedCount = maskedTitle.count + maskedDescription.count + aiMaskCount;
+    const placeMaskCount = Object.values(maskedPlace).reduce((sum, item) => sum + item.count, 0);
+    const maskedCount = maskedTitle.count + maskedDescription.count + placeMaskCount + aiMaskCount;
 
     const photoAttachments = photosAsAttachments(incomingPhotos);
-    const moderation = await moderateReport(title, description, photoAttachments.map((photo) => photo.dataUrl));
+    const moderation = await moderateReport(title, [description, ...Object.values(place)].filter(Boolean).join("\n"), photoAttachments.map((photo) => photo.dataUrl));
 
     // 사진은 신고 목록과 따로 저장한다. 실패하면 사진 없이 접수하지 않고 다시 시도하도록 알린다.
     let storedPhotos: StoredPhoto[];
@@ -4551,15 +4598,15 @@ app.post("/api/reports", rateLimit("submit", LIMITS.submitReport), async (req, r
       schoolName: school.schoolName,
       locationId: selectedLocation?.id ?? null,
       locationType: location,
-      buildingName: typeof req.body.buildingName === "string" ? req.body.buildingName.trim().slice(0, 100) : null,
-      floor: typeof req.body.floor === "string" ? req.body.floor.trim().slice(0, 40) : null,
+      buildingName: place.buildingName || null,
+      floor: place.floor || null,
       department: department || null,
       grade: gradeInput || null,
-      className: className.slice(0, 40) || null,
-      roomName: typeof req.body.roomName === "string" ? req.body.roomName.trim().slice(0, 100) : null,
+      className: place.className || null,
+      roomName: place.roomName || null,
       title,
       location,
-      locationDetail: clarity.locationDetail,
+      locationDetail: place.locationDetail || null,
       category,
       description,
       attachmentUrl: null,
