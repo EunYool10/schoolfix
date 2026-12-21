@@ -108,7 +108,7 @@ export function ReportDetailModal({
             {report.mergedInto && (
               <p className="rounded-xl border border-blue-200 bg-blue-50 px-4 py-3 text-sm leading-relaxed text-blue-900">
                 같은 문제를 먼저 신고한 <strong>{report.mergedInto.title || report.mergedInto.id}</strong>와 합쳐졌어요. 아래 처리 상황은 그 신고를 따라가요.
-                {onOpenReport && <button type="button" onClick={() => onOpenReport(report.mergedInto!.id)} className="ml-1.5 font-bold text-blue-700 underline underline-offset-2">그 신고 보기</button>}
+                {onOpenReport && report.mergedInto.title !== null && <button type="button" onClick={() => onOpenReport(report.mergedInto!.id)} className="ml-1.5 font-bold text-blue-700 underline underline-offset-2">그 신고 보기</button>}
               </p>
             )}
             {report.visibility === "private" && (

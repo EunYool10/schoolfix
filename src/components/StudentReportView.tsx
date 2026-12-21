@@ -237,6 +237,7 @@ export function StudentReportView({
           buildingName: string; floor: string; department: string; grade: string; className: string; roomName: string;
           category: string;
           description: string;
+          schoolOnly: boolean;
           savedAt: number;
         }>;
         if ([draft.title, draft.location, draft.locationDetail, draft.locationId, draft.buildingName, draft.floor, draft.department, draft.grade, draft.className, draft.roomName, draft.category, draft.description].some(Boolean)) {
@@ -253,6 +254,8 @@ export function StudentReportView({
           setRoomName(typeof draft.roomName === "string" ? draft.roomName : "");
           setCategory(typeof draft.category === "string" ? draft.category : "");
           setDescription(typeof draft.description === "string" ? draft.description : "");
+          // 되살리지 않으면 "학교만 보기" 로 쓰던 신고가 공개로 접수된다.
+          setSchoolOnly(draft.schoolOnly === true);
           setDraftRestored(true);
           setDraftSavedAt(typeof draft.savedAt === "number" ? draft.savedAt : null);
         }
@@ -282,7 +285,7 @@ export function StudentReportView({
       const savedAt = Date.now();
       try {
         sessionStorage.setItem(reportDraftKey, JSON.stringify({
-          title, location, locationId, locationDetail, buildingName, floor, department, grade, className, roomName, category, description, savedAt,
+          title, location, locationId, locationDetail, buildingName, floor, department, grade, className, roomName, category, description, schoolOnly, savedAt,
         }));
         setDraftSavedAt(savedAt);
       } catch {
@@ -294,13 +297,13 @@ export function StudentReportView({
       const hasText = Boolean(title || location || locationDetail || locationId || buildingName || floor || department || grade || className || roomName || category || description);
       if (draftReady && hasText && !completedReport) {
         try {
-          sessionStorage.setItem(reportDraftKey, JSON.stringify({ title, location, locationId, locationDetail, buildingName, floor, department, grade, className, roomName, category, description, savedAt: Date.now() }));
+          sessionStorage.setItem(reportDraftKey, JSON.stringify({ title, location, locationId, locationDetail, buildingName, floor, department, grade, className, roomName, category, description, schoolOnly, savedAt: Date.now() }));
         } catch {
           // Draft storage is a convenience; it must never block navigation.
         }
       }
     };
-  }, [title, location, locationId, locationDetail, buildingName, floor, department, grade, className, roomName, category, description, draftReady, completedReport, reportDraftKey]);
+  }, [title, location, locationId, locationDetail, buildingName, floor, department, grade, className, roomName, category, description, schoolOnly, draftReady, completedReport, reportDraftKey]);
 
   const descriptionBlanks = useMemo(() => findTemplateBlanks(description), [description]);
   const descriptionReady = description.trim().length >= 5 && descriptionBlanks.length === 0;
