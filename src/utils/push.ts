@@ -58,6 +58,20 @@ function base64UrlToBytes(value: string): Uint8Array<ArrayBuffer> {
   return bytes;
 }
 
+/**
+ * 학생 알림을 켰는지 껐는지 이 브라우저에 적어 둔다.
+ * 브라우저 구독은 운영진 담당 알림과 함께 쓰므로, 구독이 있다는 것만으로는 학생 알림이 켜졌다고 볼 수 없다.
+ */
+const STUDENT_PUSH_KEY = "schoolfix_student_push_v1";
+
+function studentPushChoice(): string | null {
+  try { return localStorage.getItem(STUDENT_PUSH_KEY); } catch { return null; }
+}
+
+function rememberStudentPush(choice: "on" | "off") {
+  try { localStorage.setItem(STUDENT_PUSH_KEY, choice); } catch { /* 저장하지 못하면 구독 여부로만 판단한다. */ }
+}
+
 async function sendSubscription(subscription: PushSubscription): Promise<void> {
   const res = await fetch("/api/push/subscribe", {
     method: "POST",
@@ -72,6 +86,7 @@ async function sendSubscription(subscription: PushSubscription): Promise<void> {
 /** 알림 켜기. 권한을 묻고, 구독을 만들어 서버에 등록한다. */
 export async function enablePush(): Promise<void> {
   await sendSubscription(await ensureSubscription());
+  rememberStudentPush("on");
 }
 
 /**
@@ -79,6 +94,7 @@ export async function enablePush(): Promise<void> {
  * 같은 브라우저에서 운영진 담당 알림을 켜 둔 선생님이면 서버 쪽 학생 알림만 지우고 브라우저 구독은 남긴다.
  */
 export async function disablePush(): Promise<void> {
+  rememberStudentPush("off");
   const subscription = await currentSubscription();
   if (!subscription) return;
   await fetch("/api/push/unsubscribe", {
@@ -94,12 +110,12 @@ export async function disablePush(): Promise<void> {
   if (!staffOn) await subscription.unsubscribe();
 }
 
-/** 이 기기에서 알림이 켜져 있는지 */
+/** 이 기기에서 학생 알림이 켜져 있는지. 선택을 적어 두기 전부터 쓰던 기기는 구독이 있으면 켜진 것으로 본다. */
 export async function pushIsOn(): Promise<boolean> {
   try {
     const config = await getPushConfig();
     if (!config.enabled || !pushSupported()) return false;
-    return Boolean(await currentSubscription()) && Notification.permission === "granted";
+    return studentPushChoice() !== "off" && Boolean(await currentSubscription()) && Notification.permission === "granted";
   } catch {
     return false;
   }
@@ -120,6 +136,8 @@ async function ensureSubscription(): Promise<PushSubscription> {
 
 /** 운영진·교사 담당 알림 켜기 — 내 계정이 담당자로 지정되면 이 기기로 알림이 온다. */
 export async function enableStaffPush(): Promise<void> {
+  // 담당 알림 때문에 처음 만드는 구독이면 학생 알림은 꺼진 것으로 적어 둔다.
+  if (!studentPushChoice() && !(await currentSubscription())) rememberStudentPush("off");
   const subscription = await ensureSubscription();
   const res = await fetch("/api/staff/push/subscribe", {
     method: "POST",
@@ -187,10 +205,9 @@ export async function previewDigest(): Promise<{ text: string | null; sent: numb
 /** 알림이 켜져 있으면 지금 가진 소유 토큰으로 다시 등록한다(새로 접수한 신고도 알림을 받도록). */
 export async function syncPush(): Promise<void> {
   try {
-    const config = await getPushConfig();
-    if (!config.enabled) return;
+    if (!(await pushIsOn())) return;
     const subscription = await currentSubscription();
-    if (subscription && Notification.permission === "granted") await sendSubscription(subscription);
+    if (subscription) await sendSubscription(subscription);
   } catch {
     // 알림 갱신 실패는 접수·조회를 막지 않는다.
   }
