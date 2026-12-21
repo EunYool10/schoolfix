@@ -44,6 +44,17 @@ expectBlocked("씨발 진짜 짜증나");
 expectBlocked("지랄하지 마라");
 expectBlocked("개새끼들아");
 
+expectBlocked("시발 생각할수록 화나네", "띄어 쓴 뒤 다른 말");
+expectBlocked("시발생각할수록 화나네", "발생이 아니라 욕 + 생각");
+expectBlocked("시발화장실 또 막혔어");
+expectBlocked("3시 발생했는데 시발 왜 안 고쳐요", "정상 표현과 욕이 함께 있어도 욕은 잡는다");
+
+{
+  const mixed = maskProfanity("오후 3시 발생했는데 시발 왜 안 고쳐요");
+  if (mixed.text === "오후 3시 발생했는데 #### 왜 안 고쳐요") passed++;
+  else { failed++; failures.push(`섞인 글 가리기: "${mixed.text}"`); }
+}
+
 console.log("\n-- 심각한 모욕 --");
 expectBlocked("이런 병신같은 시설");
 expectBlocked("찐따같은 학교");
@@ -80,6 +91,12 @@ console.log("\n\n=== 2) 허용되어야 하는 입력 (오탐 방지) ===\n");
 
 console.log("-- 스펙에 명시된 정상 신고 (§15, §33) --");
 expectAllowed("화장실이 미친 듯이 더워요.");
+expectAllowed("오후 3시 발생한 누수입니다.", "시각 + 발생");
+expectAllowed("오후 3시발생한 누수입니다.", "띄어쓰기 없는 시각 + 발생");
+expectAllowed("소음과 진동이 동시발생해요.");
+expectAllowed("에어컨 사용 시 발생하는 소리가 커요.");
+expectAllowed("컴퓨터 작동 시 발열이 심해요.");
+expectAllowed("어제 3시 팔을 다쳤어요.");
 expectAllowed("시설이 너무 미친 것처럼 불편해요.");
 
 console.log("\n-- 일반적인 불만·감정 표현 --");

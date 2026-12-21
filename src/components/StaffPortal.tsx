@@ -758,6 +758,8 @@ export function StaffPortal({ schoolId, schoolName, reports, onRefresh, initialR
           plannedDate: form.get("plannedDate") ?? undefined,
           resolutionNote: form.get("resolutionNote"),
           reporterReply: form.get("reporterReply"),
+          // 화면을 열었을 때의 값. 서버가 내가 고친 칸만 저장하고, 그사이 다른 사람이 바꾼 칸은 지키게 한다.
+          base: { status: report.status, assignee: report.assignee, plannedDate: report.plannedDate, resolutionNote: report.resolutionNote, reporterReply: report.reporterReply },
         }),
       });
       const json = await res.json();
