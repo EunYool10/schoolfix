@@ -97,7 +97,23 @@ export function checkRateLimit(
  * 틀린 비밀번호만 세서 무차별 대입은 막고, 맞게 로그인한 사람은 몇 명이든 통과시킨다.
  */
 export function failureLimit(scope: string, rule: RateLimitRule) {
+  /** 지금 비밀번호를 확인하고 있는 시도 수. 한꺼번에 몰아 보낸 시도가 실패로 세어지기 전에 모두 통과하지 못하게 한다. */
+  const running = new Map<string, number>();
   return {
+    /** 시도를 시작한다. 확인 중인 시도까지 더해 한도를 넘으면 null, 아니면 확인이 끝났을 때 부를 함수를 돌려준다. */
+    begin(req: express.Request): (() => void) | null {
+      const key = `${scope}:${clientKey(req)}`;
+      const b = buckets.get(key);
+      const failed = b && b.resetAt >= Date.now() ? b.count : 0;
+      const now = running.get(key) ?? 0;
+      if (failed + now > rule.max) return null;
+      running.set(key, now + 1);
+      return () => {
+        const left = (running.get(key) ?? 1) - 1;
+        if (left > 0) running.set(key, left);
+        else running.delete(key);
+      };
+    },
     /** 지금 막혀 있으면 다시 시도할 수 있을 때까지 남은 초, 아니면 0 */
     blockedFor(req: express.Request): number {
       const b = buckets.get(`${scope}:${clientKey(req)}`);

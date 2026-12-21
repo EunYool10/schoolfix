@@ -226,7 +226,8 @@ export interface SchoolReport {
   /** 본인이 등록한 신고인지 (익명 소유 토큰으로 판별) */
   isMine?: boolean;
   /** 운영진이 다른 신고에 합친 내 신고 — 처리 상황은 원래 신고를 따른다. */
-  mergedInto?: { id: string; title: string } | null;
+  /** title 이 null 이면 원래 신고가 "학교만 보기" 라 열어 볼 수 없다. */
+  mergedInto?: { id: string; title: string | null } | null;
   assignee?: string | null;
   /** 조치 예정일 "YYYY-MM-DD" (운영진이 정하면 학생 화면에 보인다) */
   plannedDate?: string | null;

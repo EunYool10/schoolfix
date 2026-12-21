@@ -513,6 +513,18 @@ async function mainScenarios(server, storage) {
   check("교사가 학교만 보기로 바꿈 → 공개 목록에서 빠짐", hidden.status === 200 && hidden.json.data.visibility === "private" && (await call("GET", `/api/reports/${hideId}?schoolId=${SCHOOL}`)).status === 404);
   check("이미 학교만 보기면 409", (await call("POST", `/api/staff/reports/${hideId}/make-private?schoolId=${SCHOOL}`, undefined, ctx.kim)).status === 409);
 
+  // 합친 뒤에 원래 신고를 학교만 보기로 바꾸면, 합쳐진 신고를 한 학생에게도 내용이 보이지 않아야 한다.
+  const first = await call("POST", "/api/reports", report({ title: "숨겨야 할 제목", description: "음악실 창문 손잡이가 부러졌어요." }));
+  const again = await call("POST", "/api/reports", report({ description: "음악실 창문 손잡이가 떨어졌어요." }));
+  const firstId = first.json.data.id;
+  await call("POST", `/api/staff/reports/${again.json.data.id}/merge?schoolId=${SCHOOL}`, { targetId: firstId }, ctx.ops);
+  await call("PATCH", `/api/staff/reports/${firstId}?schoolId=${SCHOOL}`, { status: "in_progress", assignee: "숨겨야 할 담당자", resolutionNote: "숨겨야 할 메모" }, ctx.ops);
+  const mergedView = async () => (await call("POST", "/api/reports/mine", { schoolId: SCHOOL, tokens: [again.json.ownerToken] })).json.data[0];
+  check("합쳐진 신고는 원래 신고의 제목·메모를 보여 줌", (await mergedView()).mergedInto?.title === "숨겨야 할 제목" && (await mergedView()).resolutionNote === "숨겨야 할 메모");
+  await call("POST", `/api/staff/reports/${firstId}/make-private?schoolId=${SCHOOL}`, undefined, ctx.kim);
+  const hiddenView = await mergedView();
+  check("원래 신고가 학교만 보기가 되면 진행 단계만 보임", hiddenView.status === "in_progress" && hiddenView.mergedInto?.id === firstId && !JSON.stringify(hiddenView).includes("숨겨야"), JSON.stringify(hiddenView).slice(0, 300));
+
   const noteTarget = dupForSecret.json.data.id;
   const note = await call("POST", `/api/staff/reports/${noteTarget}/notes?schoolId=${SCHOOL}`, { text: "업체에 전화함 — 목요일 오후 방문" }, ctx.kim);
   const noteId = note.json.data?.staffNotes?.[0]?.id;
@@ -765,6 +777,42 @@ async function restartScenarios(server, storage, ctx) {
   return { ...ctx, bossNew: "boss-new-pass-1" };
 }
 
+/** 공개 주소로 가려야 할 말이 새지 않는지, 비밀번호를 한꺼번에 대입할 수 없는지. 로그인이 막히므로 따로 띄운 서버에서 한다. */
+async function leakScenarios() {
+  section("가린 표현 · 로그인 몰아치기");
+  const dir = tempDir();
+  const now = new Date().toISOString();
+  fs.writeFileSync(path.join(dir, "reports_db.json"), JSON.stringify([{
+    id: "REP-20260101-0001", schoolId: SCHOOL, schoolName: "창의경영고등학교", title: "의자 다리", location: "교실", locationType: "교실", locationDetail: "병신 자리 옆", category: "시설 고장",
+    description: "의자 다리가 #### 흔들려요.", status: "pending", moderationStatus: "approved", createdAt: now, updatedAt: now,
+    riskAnalysis: { risk_level: "low", risk_score: 10, reason: "가린별명 이라는 말이 있지만 의자 고장 신고입니다.", follow_up_question: null, offensive_terms: ["가린별명"] },
+  }]));
+  const server = await startServer({ DATA_DIR: dir }, "가린 표현");
+  try {
+    const read = async (url) => JSON.stringify((await server.call("GET", url)).json);
+    const everything = (await Promise.all([`/api/reports?schoolId=${SCHOOL}`, `/api/reports/REP-20260101-0001?schoolId=${SCHOOL}`, "/api/board", `/api/reports/location-statistics?schoolId=${SCHOOL}`].map(read))).join("");
+    check("공개 주소에 AI 가 찾은 원문 표현이 없음", everything.includes("REP-20260101-0001") && !/가린별명|offensive_terms/.test(everything));
+    check("예전 신고의 위치 칸도 가려서 내보냄", !everything.includes("병신"));
+    const place = await server.call("POST", "/api/reports", report({ locationId: undefined, locationDetail: "3반 병신 자리", roomName: "지랄실" }));
+    check("위치 칸의 욕설은 가려서 저장", place.status === 201 && place.json.masked === true && !/병신|지랄/.test(fs.readFileSync(path.join(dir, "reports_db.json"), "utf8").split("REP-20260101-0001")[0]), JSON.stringify(place.json).slice(0, 200));
+
+    const tries = await Promise.all(Array.from({ length: 40 }, (_, i) => server.call("POST", "/api/staff/login", { password: `wrong-${i}` })));
+    const compared = tries.filter((res) => res.status === 401).length;
+    check("비밀번호 40개를 동시에 보내도 11번까지만 확인", compared > 0 && compared <= 11 && tries.every((res) => res.status === 401 || res.status === 429), String(compared));
+  } finally {
+    await server.stop();
+  }
+  const calm = await startServer({ DATA_DIR: tempDir() }, "정상 로그인");
+  try {
+    const together = await Promise.all(Array.from({ length: 8 }, () => calm.call("POST", "/api/staff/login", { password: "master-pass-1" })));
+    const later = [];
+    for (let i = 0; i < 12; i++) later.push(await calm.call("POST", "/api/staff/login", { password: "master-pass-1" }));
+    check("맞는 비밀번호는 여러 명이 함께, 여러 번 로그인해도 막지 않음", [...together, ...later].every((res) => res.status === 200));
+  } finally {
+    await calm.stop();
+  }
+}
+
 async function secondRestartScenarios(server, ctx) {
   section("두 번째 재시작: 비상 복구는 한 번만");
   const login = await server.call("POST", "/api/staff/login", { username: "boss", password: ctx.bossNew });
@@ -884,6 +932,7 @@ async function main() {
     const base = await startServer({ DATA_DIR: tempDir() }, "기능 확인");
     try { await photoDraftScenarios(base); } finally { await base.stop(); }
     await weatherScenarios();
+    await leakScenarios();
   }
 
   const resetEnv = { ...env, DELETED_PHOTO_RETENTION_DAYS: "0", OWNER_RESET_PASSWORD_HASH: hashes.reset };
