@@ -116,7 +116,7 @@ export function FacilityInsightsPanel({ schoolId, data, reports, loaded, inspect
           <ul className="mt-2 divide-y divide-slate-100 rounded-2xl border border-slate-200 bg-white">
             {analysis.suggestions.map((item) => (
               <li key={item.key} className="flex flex-wrap items-center gap-3 px-4 py-3">
-                <div className="min-w-0 flex-1">
+                <div className="min-w-[14rem] flex-1">
                   <p className="text-sm font-semibold text-slate-900">{item.name}</p>
                   <p className="text-xs text-slate-500">{item.place} · 권하는 주기 {cycleLabel(item.cycleDays)} · 근거: {item.reason} · <span title={CONFIDENCE_HELP[item.confidence]}>믿을 만한 정도 {item.confidence}</span></p>
                 </div>

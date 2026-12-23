@@ -148,7 +148,7 @@ export function DashboardPanel({ reports, loaded, map, workOrders, role, inspect
         <StatTile label="평균 처리 시간" value={formatDuration(t.avgHours)} hint="접수부터 처리 완료까지" />
       </div>
 
-      <div className="grid gap-4 lg:grid-cols-2">
+      <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
         <Box title="먼저 볼 신고" note="기한이 지났거나 위험도 긴급·높음인 처리할 신고" action={dash.attentionTotal > dash.attention.length ? <button type="button" onClick={() => onShowReports("overdue")} className="text-xs font-semibold text-blue-700 hover:underline">기한 초과 목록 보기</button> : undefined}>
           {dash.attention.length === 0 ? <p className="rounded-lg bg-slate-50 px-3 py-6 text-center text-xs text-slate-500">기한이 지났거나 긴급·높음인 처리할 신고가 없습니다.</p> : (
             <ul className="-mx-2 divide-y divide-slate-100">
@@ -176,7 +176,7 @@ export function DashboardPanel({ reports, loaded, map, workOrders, role, inspect
         </Box>
       </div>
 
-      <div className="grid gap-4 lg:grid-cols-3">
+      <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">
         <Box title="건물별" note={noBuildings ? "학교 지도에 건물을 등록하면 건물별로 묶입니다" : "학교 지도 위치·신고에 적은 건물 기준"} action={noBuildings ? <button type="button" onClick={() => onGo("map")} className="text-xs font-semibold text-blue-700 hover:underline">학교 지도</button> : undefined}>
           <BreakdownTable rows={dash.byBuilding} label="건물" />
         </Box>

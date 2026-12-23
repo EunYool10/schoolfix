@@ -105,7 +105,7 @@ export function ReportFacilityBox({ schoolId, report, reports, facility, onRepor
             <div className="mt-2 flex flex-wrap gap-2">
               <button type="button" onClick={() => onCreateWorkOrder({ title: report.title?.slice(0, WORK_ORDER_LIMITS.title) || `${report.locationType || report.location} ${report.category}`, place: reportPlace(report).slice(0, WORK_ORDER_LIMITS.place), category: report.category, mapSpotId: match?.spotId ?? null, reportIds: [report.id] })} className="inline-flex h-9 items-center gap-1 rounded-lg border border-slate-300 bg-white px-3 text-sm font-semibold text-slate-700 hover:border-slate-400"><Plus className="h-4 w-4" />수리 작업 만들기</button>
               {openOrders.length > 0 && (
-                <span className="flex min-w-0 flex-1 gap-2">
+                <span className="flex min-w-[14rem] flex-1 gap-2">
                   <select value={orderId} onChange={(event) => setOrderId(event.target.value)} aria-label="이을 수리 작업" className="h-9 min-w-0 flex-1 px-2 text-sm"><option value="">진행 중인 작업에 잇기…</option>{openOrders.map((order) => <option key={order.id} value={order.id}>{order.id} · {order.title}</option>)}</select>
                   <button type="button" onClick={() => void linkOrder()} disabled={!orderId || busy !== null} className="inline-flex h-9 shrink-0 items-center gap-1 rounded-lg border border-slate-300 bg-white px-3 text-sm font-semibold text-slate-700 disabled:opacity-50">{busy === "order" && <Loader2 className="h-4 w-4 animate-spin" />}잇기</button>
                 </span>

@@ -60,7 +60,7 @@ export function SafetyScorePanel({ schoolName, reports, loaded, inspections, can
         </div>
       </div>
 
-      <section className="grid gap-4 rounded-2xl border border-slate-200 bg-white p-5 md:grid-cols-[220px_minmax(0,1fr)]">
+      <section className="grid grid-cols-1 gap-4 rounded-2xl border border-slate-200 bg-white p-5 md:grid-cols-[220px_minmax(0,1fr)]">
         <div className="border-b border-slate-100 pb-4 md:border-b-0 md:border-r md:pb-0 md:pr-5">
           <p className="text-xs font-semibold text-slate-500">종합 점수</p>
           {result.score === null ? (
@@ -79,7 +79,7 @@ export function SafetyScorePanel({ schoolName, reports, loaded, inspections, can
         </div>
         <ul className="divide-y divide-slate-100">
           {result.items.map((item) => (
-            <li key={item.key} className="grid gap-x-4 gap-y-1 py-2.5 sm:grid-cols-[9rem_5rem_minmax(0,1fr)]">
+            <li key={item.key} className="grid grid-cols-1 gap-x-4 gap-y-1 py-2.5 sm:grid-cols-[9rem_5rem_minmax(0,1fr)]">
               <span className="text-sm font-semibold text-slate-900">{item.label}</span>
               <span className={`text-sm font-bold tabular-nums ${gradeTone(item.score)}`}>{item.score === null ? "기록 부족" : `${item.score}점`}</span>
               <span className="text-sm text-slate-700">

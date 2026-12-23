@@ -86,7 +86,13 @@ export function WorkOrdersPanel(props: Props) {
     setSelectedId(openOrderId); setCreating(null); setNotice("");
     onOrderOpened();
   }, [openOrderId, onOrderOpened]);
-  useEffect(() => { topRef.current?.scrollIntoView({ block: "nearest" }); }, [selectedId, creating]);
+  // 목록 ↔ 상세 ↔ 폼을 바꿀 때, 새 화면 위쪽이 화면 밖(고정 머리글 뒤)이면 위쪽이 보이게 올린다.
+  const firstView = useRef(true);
+  useEffect(() => {
+    if (firstView.current) { firstView.current = false; return; }
+    const top = topRef.current;
+    if (top && top.getBoundingClientRect().top < 80) top.scrollIntoView({ block: "start" });
+  }, [selectedId, creating]);
 
   const summary = useMemo(() => costSummary(orders), [orders]);
   const visible = useMemo(() => {
@@ -107,7 +113,7 @@ export function WorkOrdersPanel(props: Props) {
 
   if (creating) {
     return (
-      <div ref={topRef} className="space-y-4">
+      <div ref={topRef} className="scroll-mt-24 space-y-4">
         <button type="button" onClick={() => setCreating(null)} className="inline-flex items-center gap-1.5 text-sm font-semibold text-slate-600 hover:text-slate-900"><ArrowLeft className="h-4 w-4" />수리 작업 목록</button>
         <OrderForm {...props} initial={creating} onDone={(order) => { onSaved(order); setCreating(null); setSelectedId(order.id); setNotice(`수리 작업 ${order.id}을(를) 만들었습니다.`); }} onCancel={() => setCreating(null)} />
       </div>
@@ -116,7 +122,7 @@ export function WorkOrdersPanel(props: Props) {
 
   if (selected) {
     return (
-      <div ref={topRef} className="space-y-4">
+      <div ref={topRef} className="scroll-mt-24 space-y-4">
         <button type="button" onClick={() => { setSelectedId(null); setNotice(""); }} className="inline-flex items-center gap-1.5 text-sm font-semibold text-slate-600 hover:text-slate-900"><ArrowLeft className="h-4 w-4" />수리 작업 목록</button>
         {notice && <p role="status" className="rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm text-emerald-800">{notice}</p>}
         <OrderDetail {...props} order={selected} onDeletedLocal={(id) => { onDeleted(id); setSelectedId(null); setNotice(`수리 작업 ${id}을(를) 지웠습니다.`); }} />
@@ -126,7 +132,7 @@ export function WorkOrdersPanel(props: Props) {
 
   const spots = spotIndex(data.map);
   return (
-    <div ref={topRef} className="space-y-4">
+    <div ref={topRef} className="scroll-mt-24 space-y-4">
       {notice && <p role="status" className="rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm text-emerald-800">{notice}</p>}
       <div className="grid grid-cols-2 gap-2.5 lg:grid-cols-4">
         <StatTile label="진행 중" value={`${counts.active}건`} hint={`${orders.filter((o) => isActive(o.status) && o.scheduledDate && o.scheduledDate < today).length}건은 예정일 지남`} />
@@ -235,7 +241,7 @@ function OrderForm(props: Props & { initial: WorkOrderDraft | ClientWorkOrder; o
     <form onSubmit={(event) => void submit(event)} className="space-y-4 rounded-2xl border border-slate-200 bg-white p-4 sm:p-5">
       <h2 className="text-lg text-slate-900">{existing ? "수리 작업 고치기" : "새 수리 작업"}</h2>
       {error && <p role="alert" className="rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-700">{error}</p>}
-      <div className="grid gap-3 sm:grid-cols-2">
+      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
         <label className={`${label} sm:col-span-2`}>작업 이름 <span className="text-rose-600">*</span><input name="title" required minLength={2} maxLength={WORK_ORDER_LIMITS.title} defaultValue={initial.title} placeholder="예: 2층 남자 화장실 세면대 배관 교체" className={field} /></label>
         <label className={`${label} sm:col-span-2`}>작업 내용<textarea name="description" maxLength={WORK_ORDER_LIMITS.description} defaultValue={existing?.description ?? ""} rows={3} placeholder="무엇을 어떻게 고칠지, 필요한 자재" className={field} /></label>
         <label className={label}>장소<input name="place" maxLength={WORK_ORDER_LIMITS.place} defaultValue={initial.place} placeholder="예: 본관 2층 남자 화장실" className={field} /></label>
@@ -392,7 +398,7 @@ function OrderDetail(props: Props & { order: ClientWorkOrder; onDeletedLocal: (i
             {canDelete && <button type="button" onClick={() => void remove()} disabled={busy !== null} className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-rose-200 bg-white px-3 text-sm font-semibold text-rose-700 disabled:opacity-50"><Trash2 className="h-4 w-4" />지우기</button>}
           </div>
         </div>
-        <dl className="mt-4 grid gap-x-6 gap-y-2 text-sm sm:grid-cols-2">
+        <dl className="mt-4 grid grid-cols-1 gap-x-6 gap-y-2 text-sm sm:grid-cols-2">
           {rows.map(([label, value]) => <div key={label} className="flex gap-3 border-b border-slate-100 pb-2"><dt className="w-24 shrink-0 text-slate-500">{label}</dt><dd className="min-w-0 text-slate-900">{value}</dd></div>)}
         </dl>
         {gap !== null && <p className={`mt-2 text-sm ${gap > 0 ? "text-rose-700" : "text-slate-600"}`}>실제 비용이 예상보다 {gap === 0 ? "같습니다" : `${formatWon(Math.abs(gap))} ${gap > 0 ? "많습니다" : "적습니다"}`}{order.estimatedCost ? ` (${Math.round((order.actualCost! / order.estimatedCost) * 100)}%)` : ""}.</p>}
@@ -422,7 +428,7 @@ function OrderDetail(props: Props & { order: ClientWorkOrder; onDeletedLocal: (i
       <section className="rounded-2xl border border-slate-200 bg-white p-4 sm:p-5">
         <h3 className="text-[15px] font-bold text-slate-900">수리 전 · 후 사진</h3>
         <p className="mt-0.5 text-xs text-slate-500">학교 운영진·교사만 봅니다. 종류마다 {WORK_ORDER_LIMITS.photos}장까지.</p>
-        <div className="mt-3 grid gap-4 sm:grid-cols-2">
+        <div className="mt-3 grid grid-cols-1 gap-4 sm:grid-cols-2">
           {(["before", "after"] as const).map((kind) => {
             const photos = kind === "before" ? order.beforePhotos : order.afterPhotos;
             const ref = kind === "before" ? beforeRef : afterRef;
@@ -451,7 +457,7 @@ function OrderDetail(props: Props & { order: ClientWorkOrder; onDeletedLocal: (i
       <section className="rounded-2xl border border-slate-200 bg-white p-4 sm:p-5">
         <h3 className="text-[15px] font-bold text-slate-900">같은 곳의 수리 이력 · 재고장</h3>
         <p className="mt-0.5 text-xs text-slate-500">같은 곳 = 학교 지도 위치가 같거나, 지도 위치가 없으면 장소 글이 같은 것. 재고장 = 수리를 마친 뒤 90일 안에 같은 곳에서 같은 종류로 들어온 신고.</p>
-        <div className="mt-3 grid gap-4 md:grid-cols-2">
+        <div className="mt-3 grid grid-cols-1 gap-4 md:grid-cols-2">
           <div>
             <h4 className="text-sm font-semibold text-slate-800">지난 수리 {timeline.previous.length}건</h4>
             {timeline.previous.length === 0 ? <p className="mt-1 text-xs text-slate-500">이 곳에서 먼저 끝낸 수리가 없습니다.</p> : (

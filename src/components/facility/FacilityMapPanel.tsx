@@ -280,7 +280,7 @@ export function FacilityMapPanel({ schoolId, data, reports, onMapSaved, onReload
       {building && building.floors.length === 0 && <PanelState kind="empty" compact title={`${building.name}에 등록한 층이 없습니다.`}>{editing ? "위의 '층' 버튼으로 층을 더하세요." : "운영진이 층을 등록하면 보입니다."}</PanelState>}
 
       {floor && (
-        <div className="grid gap-4 lg:grid-cols-[minmax(0,1fr)_300px]">
+        <div className="grid grid-cols-1 gap-4 lg:grid-cols-[minmax(0,1fr)_300px]">
           <div className="space-y-2">
             {editing && (
               <div className="flex flex-wrap items-center gap-1.5">
