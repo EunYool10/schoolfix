@@ -20,6 +20,7 @@
     "test:ops": "tsx tests/operations.test.ts",
     "test:examples": "tsx tests/formExamples.test.ts",
     "test:features": "tsx tests/features.test.ts",
+    "test:facility": "tsx tests/facility.test.ts",
     "test:e2e": "node e2e/api.e2e.mjs",
     "test:e2e:supabase": "node e2e/api.e2e.mjs supabase"
   },
