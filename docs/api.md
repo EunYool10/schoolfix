@@ -12,7 +12,7 @@
 | GET | `/api/reports?schoolId=...` | 공개 | 선택 학교 신고 + 학교별 서버 통계 |
 | GET | `/api/reports/location-statistics?schoolId=...` | 공개 | 선택 학교 위치별 집계 (필터: `search` `category` `risk` `status` `range`) |
 | GET | `/api/reports/:id?schoolId=...` | 공개 | 선택 학교 신고 상세 |
-| GET | `/api/photos/:month/:file` | 공개 (보류 신고 사진은 운영진, 추가 설명 사진은 그 학교 운영진·교사) | 신고 첨부 사진. 삭제된 신고의 사진은 누구에게도 보이지 않음 |
+| GET | `/api/photos/:month/:file` | 공개 (보류 신고 사진은 운영진, 추가 설명 사진·도면·수리 사진은 그 학교 운영진·교사) | 신고 첨부 사진. 삭제된 신고의 사진은 누구에게도 보이지 않음 |
 | POST | `/api/school-applications` | 공개 | 학교 추가 신청 (Rate Limit) |
 | POST | `/api/reports/analyze` | 공개 | AI 사전 확인 — 부족하면 질문 1개 반환 |
 | POST | `/api/reports` | 공개 | 신고 등록 (소유 토큰 발급). 내용이 애매하면 `422`와 함께 질문을 반환하고 저장하지 않음. `private: true` 면 학교만 보는 신고 |
@@ -66,6 +66,16 @@
 | GET·POST | `/api/staff/inspections?schoolId=...` | 운영진 또는 대상 학교 교사 세션 | 정기 점검 목록(다음 점검일·상태 포함) / 항목 만들기 (`name`, `locationType`, `place`, `cycleDays`: 7·14·30·90·180·365) |
 | PATCH·DELETE | `/api/staff/inspections/:id?schoolId=...` | 운영진 또는 대상 학교 교사 세션 | 점검 항목 고치기·지우기 |
 | POST | `/api/staff/inspections/:id/check?schoolId=...` | 운영진 또는 대상 학교 교사 세션 | 점검 결과 (`result`: ok·issue, `note`, 문제면 `report`: { `category`, `title`, `private` } 로 신고 등록) |
+| GET | `/api/staff/facility?schoolId=...` | 운영진 또는 대상 학교 교사 세션 | 학교 지도(도면 사진 주소 포함)·수리 작업 목록·지도를 고칠 수 있는지(`canEditMap`, 교사는 false)·학교 장소 유형과 세부 장소 |
+| PUT | `/api/staff/facility-map?schoolId=...` | 운영진 세션 | 건물·층·위치 저장 (`buildings`, 화면을 열었을 때의 `baseUpdatedAt`). 그사이 다른 사람이 저장했으면 409. 남은 층의 도면은 그대로 두고 지운 층의 도면은 지움 |
+| POST·DELETE | `/api/staff/facility-map/floors/:floorId/plan?schoolId=...` | 운영진 세션 | 층 도면 사진 올리기(`photo`)·지우기 |
+| POST | `/api/staff/reports/:id/map-spot?schoolId=...` | 운영진 또는 대상 학교 교사 세션 | 신고의 지도 위치 직접 지정 (`spotId`, `null` 이면 지정을 지우고 자동 연결로). 처리 이력에 남음 |
+| POST | `/api/staff/work-orders?schoolId=...` | 운영진 또는 대상 학교 교사 세션 | 수리 작업 만들기 (`title`, `description`, `category`, `place`, `mapSpotId`, `reportIds`, `assignee`, `vendor`, `status`, `scheduledDate`, `estimatedCost`, `actualCost`). 이은 신고의 처리 이력에 남음 |
+| PATCH | `/api/staff/work-orders/:id?schoolId=...` | 운영진 또는 대상 학교 교사 세션 | 수리 작업 고치기 (보낸 칸만). `baseUpdatedAt` 이 다르면 409. 완료로 바꾸며 `completeReports: true` 면 이어진 신고도 처리 완료 (`completedReports` 로 돌려줌) |
+| DELETE | `/api/staff/work-orders/:id?schoolId=...` | 운영진 개인 계정 | 수리 작업 지우기 (사진도 저장소에서 지움) |
+| POST | `/api/staff/work-orders/:id/photos?schoolId=...` | 운영진 또는 대상 학교 교사 세션 | 수리 전·후 사진 (`kind`: before·after, `photos`, 4장씩) |
+| DELETE | `/api/staff/work-orders/:id/photos/:month/:file?schoolId=...` | 운영진 또는 대상 학교 교사 세션 | 수리 사진 지우기 |
+| GET | `/api/staff/safety-scores?periodDays=...` | 운영진 세션 | 모든 학교 관리 지표 (`periodDays`: 30·90·180·365, 기본 90). 신고·점검 기록이 있는 학교만, 없는 학교 수는 `schoolsWithoutData` |
 | GET | `/api/staff/deleted-reports?schoolId=...` | 관리자 세션 | 삭제된 신고 목록 (누가·언제·왜, 사진 보관 기한) |
 | POST | `/api/staff/reports/:id/restore?schoolId=...` | 관리자 세션 | 삭제한 신고 되살리기 |
 | DELETE | `/api/staff/deleted-reports/:id?schoolId=...` | 관리자 개인 계정 | 영구 삭제 (글·사진을 저장소에서 완전히 지움) |

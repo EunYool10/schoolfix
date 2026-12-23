@@ -111,7 +111,7 @@ export function FacilityInsightsPanel({ schoolId, data, reports, loaded, inspect
 
       <section>
         <h2 className="text-lg text-slate-900">점검을 권하는 곳 <span className="text-sm text-slate-500">{analysis.suggestions.length}곳</span></h2>
-        <p className="mt-0.5 text-xs text-slate-500">정기 점검 항목이 없고, 다시 고장 났거나 최근 90일에 신고가 3건 넘게 들어온 곳</p>
+        <p className="mt-0.5 text-xs text-slate-500">정기 점검 항목이 없고, 다시 고장 났거나 최근 90일에 신고가 3건 이상 들어온 곳</p>
         {analysis.suggestions.length === 0 ? <PanelState kind="empty" compact>지금 기록으로는 따로 점검을 권할 곳이 없습니다.</PanelState> : (
           <ul className="mt-2 divide-y divide-slate-100 rounded-2xl border border-slate-200 bg-white">
             {analysis.suggestions.map((item) => (

@@ -363,7 +363,7 @@ export function analyzeFacilities(all: InsightReport[], options: AnalysisOptions
   }
   patterns.sort((a, b) => (b.recurrenceRate ?? -1) - (a.recurrenceRate ?? -1) || b.reports - a.reports);
 
-  // 5) 점검 추천 — 정기 점검이 없고, 다시 고장 났거나 90일 안에 3건 넘게 들어온 곳
+  // 5) 점검 추천 — 정기 점검이 없고, 다시 고장 났거나 90일 안에 3건 이상 들어온 곳
   const recentSince = now - 90 * DAY_MS;
   const createdById = new Map(reports.map((r) => [r.id, Date.parse(r.createdAt)]));
   const suggestions: InspectionSuggestion[] = [];
