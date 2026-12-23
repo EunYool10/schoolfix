@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import type { FormEvent } from "react";
-import { ArchiveRestore, BarChart3, Ban, Bell, BellOff, BellRing, ClipboardCheck, DatabaseBackup, Download, Inbox, KeyRound, Loader2, LogOut, Megaphone, MessageSquareText, RefreshCw, School as SchoolIcon, ScrollText, Search, ShieldCheck, UserCog } from "lucide-react";
+import type { FormEvent, ReactNode } from "react";
+import { Activity, ArchiveRestore, BarChart3, Ban, Bell, BellOff, BellRing, ClipboardCheck, DatabaseBackup, Download, Gauge, Hammer, Inbox, KeyRound, LayoutDashboard, Loader2, LogOut, Map as MapIcon, Megaphone, MessageSquareText, RefreshCw, School as SchoolIcon, ScrollText, Search, ShieldCheck, UserCog } from "lucide-react";
 import { RISK_LEVEL_MAP, STATUS_MAP, type SchoolReport, type StaffReport, type StaffSessionInfo } from "../types";
 import { computeSla, slaLabel } from "../utils/sla";
 import { preparePhoto } from "../utils/imageCompress";
@@ -17,6 +17,15 @@ import { StaffDeletedReportsPanel } from "./StaffDeletedReportsPanel";
 import { StaffAuditPanel } from "./StaffAuditPanel";
 import { buildWorkOrderHtml } from "../utils/workOrder";
 import { openPrintWindow } from "../utils/printWindow";
+import type { InspectionItem } from "../utils/inspections";
+import { PanelState } from "./PanelState";
+import { useFacilityData, type FacilityData } from "./facility/facilityData";
+import { DashboardPanel } from "./facility/DashboardPanel";
+import { FacilityMapPanel } from "./facility/FacilityMapPanel";
+import { WorkOrdersPanel, type WorkOrderDraft } from "./facility/WorkOrdersPanel";
+import { FacilityInsightsPanel } from "./facility/FacilityInsightsPanel";
+import { SafetyScorePanel } from "./facility/SafetyScorePanel";
+import { ReportFacilityBox } from "./facility/ReportFacilityBox";
 
 /** 운영진 화면 각 메뉴의 제목 */
 function SectionTitle({ title }: { title: string }) {
@@ -73,7 +82,7 @@ interface BlockedDevice {
   createdAt: string;
 }
 
-type Section = "reports" | "stats" | "inspections" | "notices" | "applications" | "blocked" | "notifications" | "templates" | "accounts" | "deleted" | "audit" | "backup";
+type Section = "dashboard" | "reports" | "workorders" | "map" | "insights" | "score" | "stats" | "inspections" | "notices" | "applications" | "blocked" | "notifications" | "templates" | "accounts" | "deleted" | "audit" | "backup";
 
 /**
  * 신고 관리 위쪽 탭 — statusFilter 값과 같다. "open" 은 공개된 신고 중 아직 처리 완료가 아닌 것.
@@ -132,6 +141,11 @@ export function StaffPortal({ schoolId, schoolName, reports, onRefresh, initialR
   const [noteBusy, setNoteBusy] = useState(false);
   /** 정기 점검에서 오늘 점검할 곳 수 (메뉴에 숫자로 보여 준다) */
   const [inspectionsDue, setInspectionsDue] = useState(0);
+  /** 정기 점검 목록 — 시설 분석·관리 지표가 같이 쓴다 */
+  const [inspections, setInspections] = useState<InspectionItem[]>([]);
+  /** 신고 상세에서 수리 작업으로 넘어갈 때 — 새 작업 폼에 채울 값 / 열 작업 */
+  const [workOrderPrefill, setWorkOrderPrefill] = useState<WorkOrderDraft | null>(null);
+  const [workOrderOpenId, setWorkOrderOpenId] = useState<string | null>(null);
   const [staffPushBusy, setStaffPushBusy] = useState(false);
   const [photoBusy, setPhotoBusy] = useState(false);
   const [busyId, setBusyId] = useState<string | null>(null);
@@ -146,7 +160,9 @@ export function StaffPortal({ schoolId, schoolName, reports, onRefresh, initialR
   const [customSchools, setCustomSchools] = useState<CustomSchool[]>([]);
   const [blockedDevices, setBlockedDevices] = useState<BlockedDevice[]>([]);
   const [registeringId, setRegisteringId] = useState<string | null>(null);
-  const [activeSection, setActiveSection] = useState<Section>("reports");
+  const [activeSection, setActiveSection] = useState<Section>("dashboard");
+  /** 학교 지도 · 수리 작업 — 로그인하면 한 번 받아 현황·지도·수리 작업·신고 상세가 같이 쓴다 */
+  const facility = useFacilityData(schoolId, authenticated);
 
   // 운영진 목록을 받기 전에는 공개 목록으로 먼저 보여 준다(이력·기기 정보만 비어 있다).
   const displayedReports: StaffReport[] = useMemo(
@@ -370,13 +386,15 @@ export function StaffPortal({ schoolId, schoolName, reports, onRefresh, initialR
     }).catch(() => undefined);
   }, [authenticated, role]);
 
-  // 정기 점검 — 메뉴에 오늘 점검할 곳 수를 보여 주려고 로그인할 때 한 번 받아 둔다.
-  useEffect(() => {
-    if (!authenticated) return;
+  // 정기 점검 — 메뉴의 오늘 점검할 곳 수와 시설 분석·관리 지표에 쓰려고 로그인할 때 한 번 받아 둔다.
+  const refreshInspections = useCallback(() => {
     fetch(`/api/staff/inspections?schoolId=${encodeURIComponent(schoolId)}`).then((res) => res.json()).then((json) => {
-      if (json.ok && Array.isArray(json.data)) setInspectionsDue(json.data.filter((item: { state?: string }) => item.state === "due").length);
+      if (!json.ok || !Array.isArray(json.data)) return;
+      setInspections(json.data);
+      setInspectionsDue(json.data.filter((item: { state?: string }) => item.state === "due").length);
     }).catch(() => undefined);
-  }, [authenticated, role, schoolId]);
+  }, [schoolId]);
+  useEffect(() => { if (authenticated) refreshInspections(); }, [authenticated, role, refreshInspections]);
 
   // 담당자 칸 자동완성 — 신고 목록을 다시 받을 때 함께 새로 받는다(새로 적은 담당자도 목록에 오르게).
   const refreshAssigneeNames = useCallback(() => {
@@ -453,6 +471,26 @@ export function StaffPortal({ schoolId, schoolName, reports, onRefresh, initialR
     await refreshStaffReports();
     refreshAssigneeNames();
     onRefresh();
+  };
+
+  /** 현황·지도·수리 작업에서 신고를 연다 — 신고 상세는 어느 메뉴에서든 위에 열린다. */
+  const showReports = (filter: string, risk = "all") => {
+    setActiveSection("reports");
+    setStatusFilter(filter);
+    setRiskFilter(risk);
+    setSearch("");
+    setError(""); setNotice("");
+  };
+  const goSection = (section: Section) => { setActiveSection(section); setError(""); setNotice(""); };
+  const openWorkOrderDraft = (draft: WorkOrderDraft) => { setSelectedId(null); setWorkOrderPrefill(draft); goSection("workorders"); };
+  const openWorkOrder = (id: string) => { setSelectedId(null); setWorkOrderOpenId(id); goSection("workorders"); };
+  const clearWorkOrderPrefill = useCallback(() => setWorkOrderPrefill(null), []);
+  const clearWorkOrderOpenId = useCallback(() => setWorkOrderOpenId(null), []);
+  /** 학교 지도·수리 작업이 필요한 화면 — 불러오는 중·오류·권한 없음을 같은 모양으로 */
+  const withFacility = (render: (data: FacilityData) => ReactNode) => {
+    if (facility.state.status === "error") return <PanelState kind={facility.state.denied ? "denied" : "error"} title={facility.state.message} onRetry={facility.state.denied ? undefined : () => void facility.reload()}>{facility.state.denied ? "다시 로그인하거나, 이 학교를 맡은 계정인지 확인해주세요." : null}</PanelState>;
+    if (!facility.data) return <PanelState kind="loading" title="학교 지도와 수리 작업을 불러오는 중입니다" />;
+    return render(facility.data);
   };
 
   /** 고친 뒤 사진 올리기 — 브라우저에서 줄인 뒤 올린다. */
@@ -718,11 +756,11 @@ export function StaffPortal({ schoolId, schoolName, reports, onRefresh, initialR
       if (json.role === "teacher") {
         setSchoolApplications([]);
         setBlockedDevices([]);
-        setActiveSection("reports");
+        setActiveSection("dashboard");
         // 앞서 운영진이 "공개 전 검토" 를 보다 나갔으면, 교사 화면에 없는 탭이 골라진 채로 남지 않게 한다.
         setStatusFilter((current) => (current === "moderation-held" ? "open" : current));
-      } else if (!json.isAdmin && (activeSection === "accounts" || activeSection === "backup")) {
-        setActiveSection("reports");
+      } else if (!json.isAdmin && (activeSection === "accounts" || activeSection === "backup" || activeSection === "deleted" || activeSection === "audit")) {
+        setActiveSection("dashboard");
       }
       onRefresh();
     } catch (err) {
@@ -794,6 +832,9 @@ export function StaffPortal({ schoolId, schoolName, reports, onRefresh, initialR
     </section>
   );
 
+  /** 메뉴 묶음 이름 — 넓은 화면에서만 (좁은 화면은 가로로 넘기는 한 줄) */
+  const groupLabel = (label: string, first = false) => <p className={`hidden px-3 pb-1 text-[11px] font-semibold tracking-wide text-slate-400 lg:block ${first ? "pt-0" : "pt-4"}`}>{label}</p>;
+
   const sectionButton = (section: Section, label: string, Icon: typeof Inbox, badge?: number, highlight = false) => {
     const active = activeSection === section;
     return (
@@ -833,14 +874,23 @@ export function StaffPortal({ schoolId, schoolName, reports, onRefresh, initialR
           )}
         </div>
         <nav aria-label="운영진 메뉴" className="-mx-1 mt-3 flex gap-1 overflow-x-auto px-1 pb-1 lg:mx-0 lg:flex-col lg:overflow-visible lg:px-0">
+          {groupLabel("업무", true)}
+          {sectionButton("dashboard", "현황", LayoutDashboard)}
           {sectionButton("reports", "신고 관리", ShieldCheck, fresh.size > 0 ? fresh.size : undefined, true)}
-          {sectionButton("stats", "월별 통계", BarChart3)}
+          {sectionButton("workorders", "수리 작업", Hammer, facility.data?.workOrders.filter((order) => order.status !== "done" && order.status !== "cancelled").length)}
           {sectionButton("inspections", "정기 점검", ClipboardCheck, inspectionsDue, true)}
+          {groupLabel("시설")}
+          {sectionButton("map", "학교 지도", MapIcon)}
+          {sectionButton("insights", "시설 분석", Activity)}
+          {sectionButton("score", "관리 지표", Gauge)}
+          {sectionButton("stats", "월별 통계", BarChart3)}
           {sectionButton("notices", "알려진 문제 안내", Megaphone)}
+          {role === "staff" && groupLabel("운영")}
           {role === "staff" && sectionButton("applications", "학교 신청", Inbox, schoolApplications.filter((item) => item.status === "new").length, true)}
           {role === "staff" && sectionButton("blocked", "검토 대상 기기", Ban, blockedDevices.length)}
           {role === "staff" && sectionButton("notifications", "알림", BellRing)}
           {role === "staff" && sectionButton("templates", "자주 쓰는 문구", MessageSquareText)}
+          {isAdmin && groupLabel("관리자")}
           {isAdmin && sectionButton("accounts", "계정 관리", UserCog)}
           {isAdmin && sectionButton("deleted", "삭제된 신고", ArchiveRestore)}
           {isAdmin && sectionButton("audit", "운영 기록", ScrollText)}
@@ -850,15 +900,33 @@ export function StaffPortal({ schoolId, schoolName, reports, onRefresh, initialR
 
       <div className="mt-6 min-w-0 space-y-5 lg:mt-0">
       {showPasswordForm && <MyPasswordForm onDone={() => setShowPasswordForm(false)} />}
+      <datalist id={ASSIGNEE_LIST_ID}>
+        {[...assigneeNames.accounts, ...assigneeNames.used].map((name) => <option key={name} value={name} />)}
+      </datalist>
 
       {error && <p role="alert" className="rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-700">{error}</p>}
       {notice && <p role="status" className="rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm text-emerald-800">{notice}</p>}
+
+      {activeSection === "dashboard" && <SectionTitle title="현황" />}
+      {activeSection === "dashboard" && <DashboardPanel reports={displayedReports} loaded={staffReports !== null} map={facility.data?.map ?? null} workOrders={facility.data?.workOrders ?? []} role={role} inspectionsDue={inspectionsDue} onOpenReport={openReport} onShowReports={showReports} onGo={goSection} />}
+
+      {activeSection === "workorders" && <SectionTitle title="수리 작업" />}
+      {activeSection === "workorders" && withFacility((data) => <WorkOrdersPanel schoolId={schoolId} schoolName={schoolName} data={data} reports={displayedReports} canDelete={role === "staff" && Boolean(sessionInfo?.hasAccount)} assigneeListId={ASSIGNEE_LIST_ID} prefill={workOrderPrefill} onPrefillUsed={clearWorkOrderPrefill} openOrderId={workOrderOpenId} onOrderOpened={clearWorkOrderOpenId} onSaved={facility.putOrder} onDeleted={facility.dropOrder} onReportsChanged={() => void afterChange()} onOpenReport={openReport} />)}
+
+      {activeSection === "map" && <SectionTitle title="학교 지도" />}
+      {activeSection === "map" && withFacility((data) => <FacilityMapPanel schoolId={schoolId} data={data} reports={displayedReports} onMapSaved={facility.setMap} onReload={() => void facility.reload()} onOpenReport={openReport} />)}
+
+      {activeSection === "insights" && <SectionTitle title="시설 분석" />}
+      {activeSection === "insights" && withFacility((data) => <FacilityInsightsPanel schoolId={schoolId} data={data} reports={displayedReports} loaded={staffReports !== null} inspections={inspections} multiRoomLocationIds={facility.multiRoomLocationIds} onOpenReport={openReport} onInspectionAdded={refreshInspections} />)}
+
+      {activeSection === "score" && <SectionTitle title="관리 지표" />}
+      {activeSection === "score" && <SafetyScorePanel schoolName={schoolName} reports={displayedReports} loaded={staffReports !== null} inspections={inspections} canCompare={role === "staff"} />}
 
       {activeSection === "stats" && <SectionTitle title="월별 통계" />}
       {activeSection === "stats" && <StaffStatsPanel schoolId={schoolId} schoolName={schoolName} reports={displayedReports} canNotify={role === "staff"} />}
 
       {activeSection === "inspections" && <SectionTitle title="정기 점검" />}
-      {activeSection === "inspections" && <StaffInspectionsPanel schoolId={schoolId} onDueCount={setInspectionsDue} onReportCreated={(id) => { void afterChange().then(() => { setActiveSection("reports"); openReport(id); }); }} />}
+      {activeSection === "inspections" && <StaffInspectionsPanel schoolId={schoolId} onDueCount={setInspectionsDue} onItems={setInspections} onReportCreated={(id) => { void afterChange().then(() => { setActiveSection("reports"); openReport(id); }); }} />}
 
       {activeSection === "notices" && <SectionTitle title="알려진 문제 안내" />}
       {activeSection === "notices" && <StaffNoticesPanel schoolId={schoolId} onChanged={onRefresh} />}
@@ -878,7 +946,7 @@ export function StaffPortal({ schoolId, schoolName, reports, onRefresh, initialR
       {isAdmin && activeSection === "audit" && <StaffAuditPanel />}
 
       {isAdmin && activeSection === "backup" && <SectionTitle title="백업" />}
-      {isAdmin && activeSection === "backup" && <StaffBackupPanel isOwner={Boolean(sessionInfo?.isOwner)} onRestored={() => void afterChange()} />}
+      {isAdmin && activeSection === "backup" && <StaffBackupPanel isOwner={Boolean(sessionInfo?.isOwner)} onRestored={() => { void afterChange(); void facility.reload(); refreshInspections(); }} />}
 
       {role === "staff" && activeSection === "blocked" && <div className="space-y-3">
         <SectionTitle title="검토 대상 기기" />
@@ -964,10 +1032,6 @@ export function StaffPortal({ schoolId, schoolName, reports, onRefresh, initialR
         </div>
       )}
 
-      <datalist id={ASSIGNEE_LIST_ID}>
-        {[...assigneeNames.accounts, ...assigneeNames.used].map((name) => <option key={name} value={name} />)}
-      </datalist>
-
       {displayedReports.length === 0 ? <p className="rounded-2xl border border-slate-200 bg-white p-10 text-center text-slate-500">접수된 신고가 없습니다.</p> : visibleReports.length === 0 ? <p className="rounded-2xl border border-slate-200 bg-white p-10 text-center text-slate-500">{statusFilter === "open" && !search && riskFilter === "all" ? "처리할 신고가 없습니다. 모두 처리했어요." : statusFilter === "mine" && !search && riskFilter === "all" ? `담당자가 '${myName}'인 처리할 신고가 없습니다.` : "조건에 맞는 신고가 없습니다."}</p> : (
         <div className="overflow-hidden rounded-2xl border border-slate-200 bg-white">
           <StaffReportListHeader
@@ -998,6 +1062,7 @@ export function StaffPortal({ schoolId, schoolName, reports, onRefresh, initialR
           <button type="button" onClick={() => setCheckedIds(new Set())} className="h-10 rounded-xl px-3 text-sm font-semibold text-slate-500 hover:text-slate-800">선택 해제</button>
         </div>
       )}
+      </>}
 
       {selectedReport && (
         <StaffReportDrawer
@@ -1034,9 +1099,9 @@ export function StaffPortal({ schoolId, schoolName, reports, onRefresh, initialR
           photoBusy={photoBusy}
           onUploadPhotos={(files) => void uploadResolutionPhotos(selectedReport, files)}
           onDeletePhoto={(url) => void deleteResolutionPhoto(selectedReport, url)}
+          facility={<ReportFacilityBox schoolId={schoolId} report={selectedReport} reports={displayedReports} facility={facility} onReportChanged={() => void afterChange()} onCreateWorkOrder={openWorkOrderDraft} onOpenWorkOrder={openWorkOrder} onOpenReport={openReport} />}
         />
       )}
-      </>}
       </div>
     </section>
   );
