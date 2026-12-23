@@ -38,6 +38,11 @@ const ACTION_LABEL: Record<string, string> = {
   "inspection.create": "정기 점검 항목 만듦",
   "inspection.update": "정기 점검 항목 바꿈",
   "inspection.delete": "정기 점검 항목 지움",
+  "map.update": "학교 지도 고침",
+  "map.plan": "층 도면 바꿈",
+  "workorder.create": "수리 작업 만듦",
+  "workorder.update": "수리 작업 바꿈",
+  "workorder.delete": "수리 작업 지움",
 };
 const ROLE_LABEL: Record<string, string> = { owner: "총괄", admin: "관리자", staff: "운영진", teacher: "교사" };
 const CATEGORIES: Array<[string, string]> = [["all", "전체"], ["report", "신고 삭제·복구"], ["account", "계정·총괄"], ["backup", "백업"], ["login", "로그인"], ["etc", "기타"]];
