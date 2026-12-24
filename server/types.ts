@@ -196,3 +196,6 @@ export interface ReplyTemplate {
   kind: "note" | "reply";
   text: string;
 }
+
+/** 저장소 문서 이름 (Supabase 한 테이블의 key, 로컬에서는 data/ 의 파일) */
+export type StoreKey = "reports" | "school_applications" | "custom_schools" | "blocked_reporters" | "settings" | "staff_accounts" | "staff_sessions" | "push_subscriptions" | "audit_log";

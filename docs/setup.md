@@ -84,10 +84,20 @@ PR 을 올리면 GitHub Actions(`.github/workflows/ci.yml`)가 위 검사를 모
 ## 프로젝트 구조
 
 ```
-server.ts                        Express 서버 (신고·계정·백업 등 라우트, 저장소)
+server.ts                        Express 서버 — 저장소, 로그인 세션·권한 확인, 알림 보내기, 서버 상태(/api/health), 라우트 등록
 server/types.ts                  서버가 저장하는 자료의 형식
+server/reportRules.ts            처리 상태·담당·이력·소유 확인 규칙
+server/reportViews.ts            신고를 화면에 내보내는 모양(공개·내 신고·운영진용)과 공개 통계
 server/routes/
   context.ts                     라우트 파일들이 함께 쓰는 저장소·권한 함수 묶음
+  reports.ts                     학생·누구나: 학교 목록, 신고 목록·상세·통계·사진, 접수, 내 신고, 공감·확인·만족도·추가 설명, 현황판
+  ai.ts                          AI 추가 질문, AI 요약
+  accounts.ts                    운영진·교사 로그인, 계정 관리, 운영 기록
+  staffReports.ts                운영진·교사 신고 관리 (처리·여러 건·합치기·메모·고친 뒤 사진·삭제·공개 보류)
+  schools.ts                     학교 추가 신청, 운영진이 등록한 학교
+  notifications.ts               운영진 웹훅 알림 설정
+  push.ts                        학생·담당 알림 구독
+  backup.ts                      백업·되돌리기, 30분마다 도는 정리(자동 백업·아침 요약·삭제 사진 정리)
   facility.ts                    학교 지도·도면, 수리 작업, 모든 학교 관리 지표
   schoolOps.ts                   알려진 문제 안내, 정기 점검
   weather.ts                     현황판 날씨
