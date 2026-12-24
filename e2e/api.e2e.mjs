@@ -280,6 +280,16 @@ async function mainScenarios(server, storage) {
   const { call } = server;
   const ctx = {};
 
+  section("화면 파일");
+  const page = await fetch(server.base + "/");
+  const html = await page.text();
+  const asset = html.match(/\/assets\/[^"]+\.js/)?.[0];
+  check("첫 화면은 매번 새로 확인", page.status === 200 && /max-age=0/.test(page.headers.get("cache-control") ?? ""));
+  const assetRes = asset ? await fetch(server.base + asset) : null;
+  check("해시가 붙은 화면 파일은 오래 캐시", assetRes?.status === 200 && /immutable/.test(assetRes.headers.get("cache-control") ?? ""), asset ?? "화면 파일 없음");
+  const goneAsset = await fetch(server.base + "/assets/index-00000000.js");
+  check("없어진 화면 파일은 404 (열린 탭이 새로고침하게)", goneAsset.status === 404);
+
   section("학생: 접수 · 확인 코드 · 다른 기기에서 불러오기");
   const created = await call("POST", "/api/reports", report());
   check("신고 접수", created.status === 201, JSON.stringify(created.json));

@@ -1482,6 +1482,9 @@ async function startServer() {
     app.use(vite.middlewares);
   } else {
     const distPath = path.join(process.cwd(), "dist");
+    // 화면 파일(assets/…)은 이름에 내용 해시가 붙어 있어 내용이 바뀌면 이름도 바뀐다.
+    // 그래서 브라우저가 다시 묻지 않고 1년 동안 써도 된다. index.html 은 지금처럼 매번 새로 확인한다.
+    app.use("/assets", express.static(path.join(distPath, "assets"), { immutable: true, maxAge: "1y", index: false }));
     app.use(express.static(distPath));
     // 재배포로 사라진 예전 화면 파일(assets/…)은 index.html 대신 404 로 답한다.
     // 열어 둔 탭은 이 실패를 보고 한 번 새로고침해 새 버전을 받는다 (src/utils/lazyScreen.ts).
