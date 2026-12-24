@@ -120,6 +120,11 @@ import { createDocLocks, nextStoreVersion, StoreConflictError } from "./server/a
 import { keepAwakeUrl, parseKeepAwakeHours, withinKeepAwake } from "./server/api/keepAwake";
 import { BACKUP_KEEP, BACKUP_KINDS, BACKUP_NAME_PATTERN, backupName, expiredBackups, kstDate, localBackupStore, supabaseBackupStore, type BackupInfo, type BackupKind, type BackupStore } from "./server/api/backupStore";
 import { appendAudit, auditCategory, MAX_AUDIT_ENTRIES, newAuditEntry, type AuditAction, type AuditCategory, type AuditEntry } from "./server/api/auditLog";
+import type { NotificationSettings, ReplyTemplate, ReportFollowup, ReportHistoryEntry, SchoolApplication, SchoolCatalogEntry, StaffNote, StoredReport } from "./server/types";
+import type { RouteContext } from "./server/routes/context";
+import { facilityPhotos, facilityPhotoSchool, registerFacilityRoutes } from "./server/routes/facility";
+import { registerSchoolOpsRoutes } from "./server/routes/schoolOps";
+import { lastWeatherProblem, registerWeatherRoutes } from "./server/routes/weather";
 
 const app = express();
 // 호스팅 플랫폼(Render/Railway 등)은 PORT를 주입한다. 로컬에서는 3000.
@@ -145,17 +150,6 @@ const LEGACY_SAMPLE_REPORT_IDS = new Set([
   "REP-20260919-0003",
   "REP-20260919-0004",
 ]);
-
-interface SchoolCatalogEntry {
-  id: string; schoolName: string; officialWebsite: string; address: string;
-  highSchoolType?: "일반고" | "특성화고" | "특목고";
-  supportStatus: "active" | "reviewing" | "rejected";
-  verificationStatus: "official" | "needs_review";
-  verifiedAt: string; sourceUrl: string;
-  departments: Array<{ name: string; classesByGrade: number[] }>;
-  locationTypes: Array<{ type: string; verificationStatus: string }>;
-  locations: Array<{ id: string; type: string; name: string; count?: number; verificationStatus: string }>;
-}
 
 /**
  * 공식 카탈로그는 배포할 때만 바뀌므로 한 번 읽어 둔다.
@@ -183,129 +177,9 @@ function loadSchools(): SchoolCatalogEntry[] {
 }
 function findSchool(id: unknown) { return typeof id === "string" ? loadSchools().find((school) => school.id === id) : undefined; }
 
-interface StoredReport {
-  id: string;
-  schoolId?: string;
-  schoolName?: string;
-  locationId?: string | null;
-  locationType?: string;
-  buildingName?: string | null;
-  floor?: string | null;
-  department?: string | null;
-  grade?: string | null;
-  className?: string | null;
-  roomName?: string | null;
-  title?: string;
-  location: string;
-  /**
-   * 상세 위치 — 학생이 직접 적었거나, AI 사전 확인이 학생 문장에서 그대로 발췌한 값.
-   * 위치 통계는 location 과 이 값을 합쳐 집계한다. 없으면 null 이며 추측해서 채우지 않는다.
-   * 기존 신고에는 이 필드가 없으며, 없으면 location 만으로 집계된다.
-   */
-  locationDetail?: string | null;
-  category: string;
-  description: string;
-  /** 예전 신고의 사진 한 장 (data URL). 새 신고는 photos 를 쓴다. */
-  attachmentUrl?: string | null;
-  attachmentName?: string | null;
-  attachmentSize?: number | null;
-  /** 사진 저장소(photoStore.ts)에 따로 저장한 사진들 */
-  photos?: StoredPhoto[];
-  /** 운영진·교사가 올린 고친 뒤 사진 (공개. 최대 MAX_RESOLUTION_PHOTOS 장) */
-  resolutionPhotos?: StoredPhoto[];
-  /** 조치 예정일 "YYYY-MM-DD" (공개. 학생 화면에 "n월 n일쯤 고칠 예정" 으로 보인다) */
-  plannedDate?: string | null;
-  /**
-   * 공개 범위. "private" 면 학교만 보는 신고 — 공개 목록·상세·통계·AI 요약에서 빠지고
-   * 신고한 학생("내 신고")과 운영진·교사만 본다. 없으면 공개.
-   */
-  visibility?: "private" | null;
-  /** 어디서 들어온 신고인지. "inspection" 이면 운영진·교사가 정기 점검에서 찾아 등록했다. 없으면 학생 신고 */
-  source?: "inspection" | null;
-  /** 운영진·교사끼리만 보는 내부 메모 (학생 화면·작업 요청서에는 넣지 않는다) */
-  staffNotes?: StaffNote[];
-  status: "pending" | "reviewing" | "assigned" | "scheduled" | "in_progress" | "completed";
-  moderationStatus?: "held" | "approved";
-  moderationReason?: string | null;
-  assignee?: string | null;
-  resolutionNote?: string | null;
-  riskAnalysis?: RiskAnalysis | null;
-  riskAnalysisError?: string | null;
-  /** 익명 소유 토큰의 SHA-256 해시. "내 신고" 조회에만 사용하며 절대 외부로 내보내지 않는다. */
-  ownerTokenHash?: string | null;
-  /** 확인 코드로 다른 기기를 연결할 때 발급한 소유 토큰들의 해시 (최근 것만 남긴다) */
-  extraOwnerTokenHashes?: string[];
-  /** 접수 때 한 번 보여 준 확인 코드의 해시. 예전 신고에는 없다. */
-  recoveryCodeHash?: string | null;
-  /** 접수한 기기 토큰의 해시. 반복 신고 판단에만 쓰며 외부로 내보내지 않는다. */
-  reporterHash?: string | null;
-  /** "나도 겪었어요" 를 누른 기기 토큰 해시 목록. 외부에는 개수만 내보낸다. */
-  meTooHashes?: string[];
-  /** 학교가 신고한 학생에게만 보여 주는 답변 (공개 처리 결과와 별개) */
-  reporterReply?: string | null;
-  reporterReplyAt?: string | null;
-  /** 처리 완료 후 신고한 학생의 만족도 응답 */
-  feedback?: { resolved: boolean; comment: string | null; at: string } | null;
-  /** 상태 변경 이력 — 운영진 화면에서만 보여 준다 */
-  history?: ReportHistoryEntry[];
-  /** Soft Delete — 값이 있으면 모든 공개 기능에서 제외된다. */
-  deletedAt?: string | null;
-  /** 누가 지웠는지. 이 기능 전에 지운 신고에는 없다. */
-  deletedBy?: { name: string; role: string; accountId: string | null } | null;
-  deleteReason?: string | null;
-  /** 신고한 학생이 나중에 덧붙인 설명 (신고한 학생과 운영진·교사만 본다) */
-  followups?: ReportFollowup[];
-  /** 중복 신고 합치기 — 이 신고를 합친 원래 신고 id. 값이 있으면 deletedAt 도 있다. */
-  mergedInto?: string | null;
-  /** 이 신고에 합쳐진 중복 신고 id. 공감 수에 더한다. */
-  mergedFrom?: string[];
-  /** 신고할 때 휴대폰으로 잰 소음 (숫자만. 소리는 저장하지 않는다) */
-  noise?: NoiseMeasurement | null;
-  /** 처리 완료 뒤 공감했던 학생들의 "진짜 고쳐졌나요?" 응답 (reportVerify.ts) */
-  verifications?: VerificationVote[];
-  reviewedAt?: string | null;
-  assignedAt?: string | null;
-  scheduledAt?: string | null;
-  inProgressAt?: string | null;
-  completedAt?: string | null;
-  createdAt: string;
-  updatedAt: string;
-}
-
-interface ReportHistoryEntry {
-  at: string;
-  /** 누가 바꿨는지. 역할과, 개인 계정이면 그 이름을 남긴다. */
-  actor: "staff" | "teacher" | "reporter" | "system";
-  /** 개인 계정 이름 또는 공용 계정 표시. 예전 이력과 신고자 이력에는 없다. */
-  actorName?: string | null;
-  action: "status" | "assignee" | "reply" | "moderation" | "feedback" | "spam" | "delete" | "restore" | "followup" | "verify" | "merge" | "plan" | "photo" | "visibility" | "inspection";
-  from?: string | null;
-  to?: string | null;
-}
-
-interface StaffNote {
-  id: string;
-  at: string;
-  text: string;
-  /** 남긴 사람의 표시 이름과 역할. 개인 계정이면 accountId 도 남겨 본인만 지울 수 있게 한다. */
-  actorName: string;
-  actor: "staff" | "teacher";
-  accountId: string | null;
-}
-
 /** 신고 하나의 내부 메모 수·글자 수 */
 const MAX_STAFF_NOTES = 50;
 const MAX_STAFF_NOTE_LENGTH = 500;
-
-interface ReportFollowup {
-  id: string;
-  at: string;
-  text: string;
-  photos: StoredPhoto[];
-  /** 자동 안전성 검사에서 확인이 필요하다고 본 경우. 운영진 화면에 경고와 함께 보인다. */
-  held: boolean;
-  heldReason: string | null;
-}
 
 /** 삭제한 신고의 사진을 남겨 두는 기간. 이 안에는 되살리면 사진도 돌아온다. */
 const DELETED_PHOTO_RETENTION_DAYS = envNumber("DELETED_PHOTO_RETENTION_DAYS", 30);
@@ -397,21 +271,6 @@ function localReports(): StoredReport[] {
     console.error("[db] reports_db.json 읽기 실패:", err);
   }
   return [];
-}
-
-interface SchoolApplication {
-  id: string;
-  schoolName: string;
-  website: string;
-  address: string;
-  reason: string;
-  requests: string;
-  replyEmail: string;
-  status: "new" | "reviewed";
-  /** 이 신청으로 운영진이 등록한 학교 id */
-  registeredSchoolId?: string | null;
-  createdAt: string;
-  updatedAt: string;
 }
 
 function localSchoolApplications(): SchoolApplication[] {
@@ -683,28 +542,6 @@ let cachedBlockedReporters: BlockedReporter[] = [];
 /** 저장소 문서는 배열 형식이어야 하므로 설정 객체 하나를 배열에 담아 둔다. */
 let cachedSettings: NotificationSettings[] = [];
 
-/** 운영진 화면 "알림" 탭에서 켜고 끄는 알림 종류와, 월간 보고 중복 발송 방지 기록 */
-interface NotificationSettings {
-  /** 모든 새 신고(공개 보류 포함). 보류 신고는 사유·전체 내용·사진까지 보낸다. */
-  allReports: boolean;
-  /** 긴급 신고. 모든 신고 알림이 꺼져 있을 때와, 접수 뒤 백그라운드 채점에서 긴급으로 판정됐을 때 쓴다. */
-  urgent: boolean;
-  applications: boolean;
-  monthly: boolean;
-  /** 마지막으로 자동 발송한 월간 보고의 대상 월 "YYYY-MM" */
-  lastMonthlyReport: string | null;
-  /** 이미 적용한 총괄 비상 복구(OWNER_RESET_*)의 지문. 재시작할 때마다 다시 적용하지 않게 한다. */
-  ownerResetApplied?: string | null;
-  /** 운영진이 처리 메모·학생 답변에 넣어 쓰는 자주 쓰는 문구. 저장한 적이 없으면 기본 문구를 쓴다. */
-  replyTemplates?: ReplyTemplate[];
-  /** 알려진 문제 안내 (모든 학교). 학생이 그 장소를 고르면 신고 화면에 먼저 보인다. */
-  notices?: SchoolNotice[];
-  /** 정기 점검 항목 (모든 학교, inspections.ts) */
-  inspections?: InspectionItem[];
-  /** 마지막으로 아침 요약을 보낸 한국 날짜 "YYYY-MM-DD" */
-  lastMorningDigest?: string | null;
-}
-
 function loadInspections(): InspectionItem[] {
   const saved = loadNotificationSettings().inspections;
   return Array.isArray(saved) ? saved : [];
@@ -713,13 +550,6 @@ function loadInspections(): InspectionItem[] {
 function loadNotices(): SchoolNotice[] {
   const saved = loadNotificationSettings().notices;
   return Array.isArray(saved) ? saved : [];
-}
-
-interface ReplyTemplate {
-  id: string;
-  /** note: 처리 메모(공개), reply: 신고한 학생에게만 보이는 답변 */
-  kind: "note" | "reply";
-  text: string;
 }
 
 const MAX_REPLY_TEMPLATES = 40;
@@ -1356,6 +1186,8 @@ function toStaffReport(r: StoredReport, all: StoredReport[], blocked: BlockedRep
     recurrence: maskedRecurrence(findRecurrence(r, all)),
     /** 운영진·교사끼리만 보는 메모 */
     staffNotes: r.staffNotes ?? [],
+    /** 학교 지도에서 직접 고른 위치 (없으면 화면이 장소 이름으로 자동 연결) */
+    mapSpotId: r.mapSpotId ?? null,
   };
 }
 
@@ -1686,7 +1518,7 @@ app.get("/api/health", (_req, res) => {
     // 운영 기록 저장이 막혔는지만 알려 준다 (기록 내용은 관리자 화면에서만).
     auditLog: { saving: auditSaveProblem ? "failing" : "ok", needsSchemaUpdate: Boolean(auditSaveProblem?.needsSchemaUpdate), unsaved: pendingAudit.length },
     // 현황판 날씨를 마지막으로 못 받은 이유 (바깥 날씨 서비스 상태 확인용)
-    weather: { lastProblem: weatherProblem },
+    weather: { lastProblem: lastWeatherProblem() },
   });
 });
 
@@ -1711,8 +1543,14 @@ app.get("/api/photos/:month/:file", async (req, res) => {
     isPublic = false;
     canSeePrivate = Boolean(viewer && report && (viewer.role !== "teacher" || viewer.schoolId === report.schoolId));
   }
-  if (!report || report.deletedAt) return safeError(res, 404, "사진을 찾을 수 없습니다.");
-  if (!isPublic && !canSeePrivate) return safeError(res, 404, "사진을 찾을 수 없습니다.");
+  // 학교 지도 도면과 수리 전·후 사진은 공개하지 않는다. 그 학교를 맡은 운영진·교사만 본다.
+  const facilitySchool = report ? null : facilityPhotoSchool(loadNotificationSettings(), id);
+  if (facilitySchool) {
+    if (!viewer || (viewer.role === "teacher" && viewer.schoolId !== facilitySchool)) return safeError(res, 404, "사진을 찾을 수 없습니다.");
+  } else {
+    if (!report || report.deletedAt) return safeError(res, 404, "사진을 찾을 수 없습니다.");
+    if (!isPublic && !canSeePrivate) return safeError(res, 404, "사진을 찾을 수 없습니다.");
+  }
 
   try {
     let buffer = photoCache.get(id);
@@ -1726,7 +1564,7 @@ app.get("/api/photos/:month/:file", async (req, res) => {
     // 신고가 나중에 삭제·보류될 수 있으므로 공용 캐시에는 두지 않고 브라우저에서만 잠깐 둔다.
     // 학교만 보는 신고의 사진 주소(추측할 수 없는 무작위 값)는 신고한 학생("내 신고")과 운영진·교사에게만 전달된다.
     // 그 학생이 로그인 없이 자기 사진을 볼 수 있게 주소로 열어 주되, 브라우저에도 남기지 않는다.
-    res.setHeader("Cache-Control", isPublic && report.visibility !== "private" ? "private, max-age=3600" : "private, no-store");
+    res.setHeader("Cache-Control", report && isPublic && report.visibility !== "private" ? "private, max-age=3600" : "private, no-store");
     res.setHeader("Content-Disposition", "inline");
     return res.send(buffer);
   } catch (err) {
@@ -2405,6 +2243,8 @@ async function applyBackup(backup: ReturnType<typeof buildBackupSnapshot>) {
       if (Array.isArray(restored.replyTemplates)) next.replyTemplates = restored.replyTemplates;
       if (Array.isArray(restored.notices)) next.notices = restored.notices;
       if (Array.isArray(restored.inspections)) next.inspections = restored.inspections;
+      if (Array.isArray(restored.facilityMaps)) next.facilityMaps = restored.facilityMaps;
+      if (Array.isArray(restored.workOrders)) next.workOrders = restored.workOrders;
       await saveNotificationSettings(next);
     });
   }
@@ -2432,7 +2272,7 @@ app.get("/api/staff/backup", async (req, res) => {
   res.write(`${json.slice(0, -1)},"photos":{`);
   let first = true;
   let missing = 0;
-  for (const photo of snapshot.reports.flatMap(allPhotosOf)) {
+  for (const photo of [...snapshot.reports.flatMap(allPhotosOf), ...facilityPhotos(snapshot.settings)]) {
     let buffer = photoCache.get(photo.id) ?? null;
     if (!buffer) {
       try {
@@ -3558,11 +3398,6 @@ app.delete("/api/staff/reports/:id/resolution-photos/:month/:file", async (req, 
   return res.json({ ok: true, data: toStaffReport(outcome.report, outcome.all, loadBlockedReporters()) });
 });
 
-/** 학생 화면용 알려진 문제 안내 — 지금 걸려 있는 것만. 올린 사람 이름은 내보내지 않는다. */
-function publicNotice(notice: SchoolNotice) {
-  return { id: notice.id, locationType: notice.locationType, place: notice.place, text: notice.text, until: notice.until, createdAt: notice.createdAt };
-}
-
 /** 전체 학교 현황판용 — 화면에 필요한 값만 골라 담는다(신고 내용·담당자·위험도·처리 메모는 내보내지 않는다). */
 function toBoardItem(r: StoredReport): BoardItem {
   const school = findSchool(r.schoolId);
@@ -3598,468 +3433,47 @@ app.get("/api/board", rateLimit("board", { windowMs: 10 * 60 * 1000, max: 300, m
   return res.json({ ok: true, data: summarizeSchools(items, schools) });
 });
 
-app.get("/api/schools/:schoolId/notices", (req, res) => {
-  const school = findSchool(req.params.schoolId);
-  if (!school) return safeError(res, 404, "지원 중인 학교를 찾을 수 없습니다.");
-  const today = kstToday();
-  return res.json({ ok: true, data: loadNotices().filter((notice) => notice.schoolId === school.id && noticeActive(notice, today)).map(publicNotice) });
-});
-
 // ---------------------------------------------------------------------------
-// 현황판 날씨 (weather.ts) — Open-Meteo(키 없는 공개 날씨 API)를 서버가 대신 불러 10분 동안 기억한다.
-// 브라우저가 바깥 주소로 직접 요청하지 않으니 CSP(connect-src 'self')는 그대로 둔다.
-// 좌표는 약 1km 단위로 줄여서 보내고, 날씨 결과만 메모리에 잠깐 둔다(저장소에 남기지 않는다).
+// 라우트 모듈 (server/routes/*) — 저장소·세션·사진 저장소는 여기서 한 벌만 들고 상자(routeContext)로 넘긴다.
 // ---------------------------------------------------------------------------
 
-const WEATHER_API_URL = process.env.WEATHER_API_URL?.trim() || "https://api.open-meteo.com/v1/forecast";
-const GEOCODING_API_URL = process.env.GEOCODING_API_URL?.trim() || "https://geocoding-api.open-meteo.com/v1/search";
-const WEATHER_TTL_MS = 10 * 60 * 1000;
-const weatherCache = new Map<string, { at: number; data: WeatherNow }>();
-/** 도시 이름 → 좌표. 학교 주소는 잘 바뀌지 않으니 서버가 떠 있는 동안 기억한다(못 찾은 것도). */
-const cityCache = new Map<string, { lat: number; lon: number } | null>();
+const routeContext: RouteContext = {
+  app,
+  findSchool,
+  loadSchools,
+  sessionOf,
+  requireStaff,
+  requireReportManager,
+  requirePersonalAccount,
+  historyActor,
+  loadAllReports,
+  saveReports,
+  withReportsLock,
+  nextReportId,
+  reportsChanged: () => { summaryCache = null; },
+  applyStatus,
+  addHistory,
+  notifyStatusChange: (report, all, statusFrom) => {
+    const statusChange = { from: statusFrom, to: report.status };
+    notifyReporter(report, { status: statusChange, reply: false, planned: null });
+    notifyMergedReporters(report, all, { status: statusChange, planned: null });
+    if (statusFrom !== "completed" && report.status === "completed") notifyMeTooDevices(report);
+  },
+  loadSettings: loadNotificationSettings,
+  saveSettings: saveNotificationSettings,
+  withSettingsLock: (task) => withDocLock("settings", task),
+  loadNotices,
+  loadInspections,
+  storeSchemaHint: STORE_SCHEMA_HINT,
+  parseIncomingPhotos,
+  uploadPhotos,
+  removePhotos,
+  audit,
+};
 
-/**
- * Open-Meteo 무료 API 는 IP 마다 하루 호출 수를 제한하는데, Render 처럼 여러 서비스가 IP 를 나눠 쓰면
- * 다른 서비스 몫까지 세어져 막힐 수 있다. 그때는 노르웨이 기상청(met.no)·OpenStreetMap(Nominatim)으로 넘어간다.
- * 두 곳 모두 앱을 알아볼 수 있는 User-Agent 를 요구한다.
- */
-const METNO_API_URL = process.env.METNO_API_URL?.trim() || "https://api.met.no/weatherapi/locationforecast/2.0/complete";
-const NOMINATIM_API_URL = process.env.NOMINATIM_API_URL?.trim() || "https://nominatim.openstreetmap.org/search";
-const WEATHER_USER_AGENT = `SchoolFix/1.0 (${process.env.PUBLIC_BASE_URL?.trim() || "https://schoolfix.onrender.com"})`;
-/** 마지막으로 날씨를 못 받은 이유 — /api/health 에서 원인을 보게 한다. */
-let weatherProblem: { provider: string; message: string; at: string } | null = null;
-
-async function fetchJson(url: string): Promise<any> {
-  const res = await fetch(url, { signal: AbortSignal.timeout(6000), headers: { "User-Agent": WEATHER_USER_AGENT, Accept: "application/json" } });
-  if (!res.ok) throw new Error(`HTTP ${res.status} ${(await res.text().catch(() => "")).slice(0, 120)}`);
-  return res.json();
-}
-
-function noteWeatherProblem(provider: string, err: unknown) {
-  weatherProblem = { provider, message: err instanceof Error ? err.message : String(err), at: new Date().toISOString() };
-  console.error(`[weather] ${provider} 실패:`, weatherProblem.message);
-}
-
-/** met.no 날씨 기호 → WMO 날씨 코드 (화면은 WMO 코드로 이름·그림을 정한다) */
-function metSymbolCode(symbol: string): number {
-  const s = symbol.replace(/_(day|night|polartwilight)$/, "");
-  if (s === "clearsky") return 0;
-  if (s === "fair") return 1;
-  if (s === "partlycloudy") return 2;
-  if (s === "fog") return 45;
-  if (s.includes("thunder")) return 95;
-  if (s.includes("snow")) return s.startsWith("light") ? 71 : s.startsWith("heavy") ? 75 : 73;
-  if (s.includes("sleet")) return 66;
-  if (s.includes("rain")) return s.startsWith("light") ? 61 : s.startsWith("heavy") ? 65 : 63;
-  return 3;
-}
-
-async function metNoWeather(lat: number, lon: number, source: WeatherNow["source"], place: string | null): Promise<WeatherNow> {
-  const json = await fetchJson(`${METNO_API_URL}?lat=${lat}&lon=${lon}`);
-  const series: any[] = Array.isArray(json?.properties?.timeseries) ? json.properties.timeseries : [];
-  const first = series[0]?.data ?? {};
-  const details = first.instant?.details ?? {};
-  const temperature = num(details.air_temperature);
-  if (temperature === null) throw new Error("met.no 응답 형식이 다릅니다.");
-  const symbol: string = first.next_1_hours?.summary?.symbol_code ?? first.next_6_hours?.summary?.symbol_code ?? "cloudy";
-  const today = kstToday();
-  const todays = series.filter((entry) => typeof entry?.time === "string" && kstToday(Date.parse(entry.time)) === today)
-    .map((entry) => entry.data?.instant?.details?.air_temperature).filter((value): value is number => typeof value === "number");
-  const chances = series.slice(0, 12).map((entry) => entry.data?.next_1_hours?.details?.probability_of_precipitation).filter((value): value is number => typeof value === "number");
-  const hour = new Date(Date.now() + 9 * 60 * 60 * 1000).getUTCHours();
-  return {
-    temperature,
-    apparent: num(details.apparent_air_temperature),
-    code: metSymbolCode(symbol),
-    isDay: symbol.endsWith("_night") ? false : symbol.endsWith("_day") ? true : hour >= 6 && hour < 18,
-    humidity: num(details.relative_humidity),
-    wind: num(details.wind_speed),
-    max: todays.length ? num(Math.max(...todays)) : null,
-    min: todays.length ? num(Math.min(...todays)) : null,
-    rainChance: chances.length ? num(Math.max(...chances)) : null,
-    source,
-    place,
-    observedAt: typeof series[0]?.time === "string" ? series[0].time : new Date().toISOString(),
-  };
-}
-
-async function nominatimCoordinates(place: NonNullable<ReturnType<typeof addressPlace>>): Promise<{ lat: number; lon: number } | null> {
-  const json = await fetchJson(`${NOMINATIM_API_URL}?q=${encodeURIComponent([place.queries[0], place.region].filter(Boolean).join(" "))}&countrycodes=kr&format=json&limit=5&accept-language=ko`);
-  const list: Array<{ lat?: string; lon?: string; display_name?: string }> = Array.isArray(json) ? json : [];
-  const best = list.find((item) => !place.region || (item.display_name ?? "").includes(place.region)) ?? null;
-  return best ? roundCoordinates(best.lat, best.lon) : null;
-}
-
-/**
- * 학교 주소 → 좌표. "광명시" 처럼 시·군 이름 전체로 먼저 찾고, 주소의 시·도와 같은 결과만 쓴다.
- * 이름만으로 찾으면 다른 도의 같은 이름 마을(예: 전남 장흥군 광명)이 먼저 나오기 때문이다. 못 찾으면 null.
- */
-async function cityCoordinates(place: NonNullable<ReturnType<typeof addressPlace>>): Promise<{ lat: number; lon: number } | null> {
-  const key = `${place.region ?? ""}|${place.queries[0]}`;
-  if (cityCache.has(key)) return cityCache.get(key) ?? null;
-  let coords: { lat: number; lon: number } | null = null;
-  try {
-    for (const query of place.queries) {
-      const json = await fetchJson(`${GEOCODING_API_URL}?name=${encodeURIComponent(query)}&count=10&language=ko&countryCode=KR`);
-      const results: Array<{ name?: string; admin1?: string; latitude?: number; longitude?: number }> = Array.isArray(json?.results) ? json.results : [];
-      const best = results.find((item) => sameRegion(item.admin1, place.region) && typeof item.name === "string" && item.name.startsWith(place.city));
-      coords = best ? roundCoordinates(best.latitude, best.longitude) : null;
-      if (coords) break;
-    }
-  } catch (err) {
-    noteWeatherProblem("open-meteo 지명", err);
-  }
-  // Open-Meteo 가 막혔거나 못 찾으면 OpenStreetMap 으로 한 번 더 찾는다.
-  if (!coords) coords = await nominatimCoordinates(place).catch((err) => { noteWeatherProblem("nominatim", err); return null; });
-  // 못 찾은 것도 기억하되, 바깥 서비스가 막혀서 못 찾은 경우까지 영원히 기억하지 않게 찾았을 때만 남긴다.
-  if (coords) cityCache.set(key, coords);
-  return coords;
-}
-
-const num = (value: unknown): number | null => (typeof value === "number" && Number.isFinite(value) ? Math.round(value * 10) / 10 : null);
-
-async function weatherAt(lat: number, lon: number, source: WeatherNow["source"], place: string | null): Promise<WeatherNow> {
-  const key = `${source}:${lat},${lon}`;
-  const cached = weatherCache.get(key);
-  if (cached && Date.now() - cached.at < WEATHER_TTL_MS) return cached.data;
-  const params = new URLSearchParams({
-    latitude: String(lat),
-    longitude: String(lon),
-    current: "temperature_2m,apparent_temperature,weather_code,relative_humidity_2m,wind_speed_10m,is_day",
-    daily: "temperature_2m_max,temperature_2m_min,precipitation_probability_max",
-    timezone: "Asia/Seoul",
-    forecast_days: "1",
-    wind_speed_unit: "ms",
-  });
-  let json: any;
-  try {
-    json = await fetchJson(`${WEATHER_API_URL}?${params}`);
-    if (typeof json?.current?.temperature_2m !== "number" || typeof json?.current?.weather_code !== "number") throw new Error("응답 형식이 다릅니다.");
-  } catch (err) {
-    noteWeatherProblem("open-meteo", err);
-    const fallback = await metNoWeather(lat, lon, source, place).catch((metErr) => { noteWeatherProblem("met.no", metErr); throw metErr; });
-    weatherCache.set(key, { at: Date.now(), data: fallback });
-    return fallback;
-  }
-  const current = json.current;
-  const temperature = num(current.temperature_2m) as number;
-  const data: WeatherNow = {
-    temperature,
-    apparent: num(current.apparent_temperature),
-    code: current.weather_code,
-    isDay: current.is_day !== 0,
-    humidity: num(current.relative_humidity_2m),
-    wind: num(current.wind_speed_10m),
-    max: num(json?.daily?.temperature_2m_max?.[0]),
-    min: num(json?.daily?.temperature_2m_min?.[0]),
-    rainChance: num(json?.daily?.precipitation_probability_max?.[0]),
-    source,
-    place,
-    observedAt: typeof current.time === "string" ? current.time : new Date().toISOString(),
-  };
-  if (weatherCache.size > 500) weatherCache.clear();
-  weatherCache.set(key, { at: Date.now(), data });
-  return data;
-}
-
-/**
- * 현황판 날씨. lat·lon 이 있으면 그 위치(기기 GPS), 없으면 schoolId 학교 주소의 시·군 날씨.
- * 공개 화면이 1분마다 부르지 않도록 화면은 15분마다만 부른다.
- */
-app.get("/api/weather", rateLimit("weather", { windowMs: 10 * 60 * 1000, max: 60, message: "날씨를 너무 자주 불렀습니다. 잠시 후 다시 시도해주세요." }), async (req, res) => {
-  let target: { lat: number; lon: number; source: WeatherNow["source"]; place: string | null };
-  if (req.query.lat !== undefined || req.query.lon !== undefined) {
-    const coords = roundCoordinates(req.query.lat, req.query.lon);
-    if (!coords) return safeError(res, 400, "위치 값이 올바르지 않습니다.");
-    target = { ...coords, source: "gps", place: null };
-  } else {
-    const school = findSchool(req.query.schoolId);
-    if (!school) return safeError(res, 404, "지원 중인 학교를 찾을 수 없습니다.");
-    const place = addressPlace(school.address);
-    if (!place) return safeError(res, 404, "학교 주소로 날씨 위치를 찾지 못했습니다.");
-    let coords: { lat: number; lon: number } | null;
-    try {
-      coords = await cityCoordinates(place);
-    } catch (err) {
-      return safeError(res, 502, "날씨를 불러오지 못했습니다.", err);
-    }
-    if (!coords) return safeError(res, 404, "학교 주소로 날씨 위치를 찾지 못했습니다.");
-    target = { ...coords, source: "school", place: place.city };
-  }
-  try {
-    const data = await weatherAt(target.lat, target.lon, target.source, target.place);
-    res.setHeader("Cache-Control", "private, max-age=300");
-    return res.json({ ok: true, data });
-  } catch (err) {
-    return safeError(res, 502, "날씨를 불러오지 못했습니다.", err);
-  }
-});
-
-/** 운영진·교사 화면 — 끝난 안내도 (한동안) 함께 보여 준다. */
-app.get("/api/staff/notices", (req, res) => {
-  const school = findSchool(req.query.schoolId);
-  if (!school) return safeError(res, 400, "지원 중인 학교를 선택해주세요.");
-  if (!requireReportManager(req, res, school.id)) return;
-  const today = kstToday();
-  const list = loadNotices().filter((notice) => notice.schoolId === school.id);
-  return res.json({ ok: true, today, data: list.map((notice) => ({ ...notice, active: noticeActive(notice, today) })) });
-});
-
-app.post("/api/staff/notices", async (req, res) => {
-  const school = findSchool(req.query.schoolId);
-  if (!school) return safeError(res, 400, "지원 중인 학교를 선택해주세요.");
-  const session = requireReportManager(req, res, school.id);
-  if (!session) return;
-  const body = req.body || {};
-  const text = typeof body.text === "string" ? body.text.trim() : "";
-  const place = typeof body.place === "string" ? body.place.trim() : "";
-  const until = typeof body.until === "string" && body.until.trim() ? body.until.trim() : null;
-  const types = new Set((school.locationTypes ?? []).map((entry) => entry.type).concat(school.locations.map((location) => location.type)));
-  const locationType = typeof body.locationType === "string" && body.locationType.trim() ? body.locationType.trim() : null;
-  if (locationType !== null && !types.has(locationType)) return safeError(res, 400, "학교 장소 목록에 있는 장소를 골라주세요.");
-  const problem = noticeInputError({ text, place, until });
-  if (problem) return safeError(res, 400, problem);
-  const today = kstToday();
-  const notice: SchoolNotice = {
-    id: `NTC-${Date.now().toString(36).toUpperCase()}-${crypto.randomBytes(3).toString("hex").toUpperCase()}`,
-    schoolId: school.id,
-    locationType,
-    place: place || null,
-    text,
-    until,
-    createdAt: new Date().toISOString(),
-    createdBy: session.name,
-  };
-  let full = false;
-  try {
-    await withDocLock("settings", async () => {
-      const list = pruneNotices(loadNotices(), today);
-      if (list.filter((item) => item.schoolId === school.id && noticeActive(item, today)).length >= NOTICE_LIMITS.perSchool) {
-        full = true;
-        return;
-      }
-      await saveNotificationSettings({ ...loadNotificationSettings(), notices: [notice, ...list] });
-    });
-  } catch (err) {
-    return safeError(res, 500, STORE_SCHEMA_HINT, err);
-  }
-  if (full) return safeError(res, 400, `안내는 학교마다 ${NOTICE_LIMITS.perSchool}개까지 걸어 둘 수 있습니다. 끝난 안내를 먼저 내려주세요.`);
-  audit(session, "notice.create", notice.id, `${school.schoolName} · ${[locationType ?? "학교 전체", place].filter(Boolean).join(" ")} · ${text.slice(0, 60)}`);
-  return res.status(201).json({ ok: true, data: { ...notice, active: true } });
-});
-
-app.delete("/api/staff/notices/:id", async (req, res) => {
-  const school = findSchool(req.query.schoolId);
-  if (!school) return safeError(res, 400, "지원 중인 학교를 선택해주세요.");
-  const session = requireReportManager(req, res, school.id);
-  if (!session) return;
-  let removed: SchoolNotice | null = null;
-  try {
-    await withDocLock("settings", async () => {
-      const list = loadNotices();
-      removed = list.find((notice) => notice.id === req.params.id && notice.schoolId === school.id) ?? null;
-      if (!removed) return;
-      await saveNotificationSettings({ ...loadNotificationSettings(), notices: list.filter((notice) => notice !== removed) });
-    });
-  } catch (err) {
-    return safeError(res, 500, STORE_SCHEMA_HINT, err);
-  }
-  const gone = removed as SchoolNotice | null;
-  if (!gone) return safeError(res, 404, "안내를 찾을 수 없습니다.");
-  audit(session, "notice.delete", gone.id, `${school.schoolName} · ${gone.text.slice(0, 60)}`);
-  return res.json({ ok: true });
-});
-
-// ---------------------------------------------------------------------------
-// 정기 점검 목록 (inspections.ts) — 운영진·교사. 설정 문서에 함께 저장한다(Supabase 스키마를 바꾸지 않게).
-// ---------------------------------------------------------------------------
-
-/** 학교 장소 유형 목록 — 점검 항목·안내의 장소는 이 안에서 고른다. */
-function schoolLocationTypes(school: SchoolCatalogEntry): Set<string> {
-  return new Set((school.locationTypes ?? []).map((entry) => entry.type).concat(school.locations.map((location) => location.type)));
-}
-
-function withInspectionState(item: InspectionItem) {
-  return { ...item, ...inspectionState(item) };
-}
-
-/** 점검 항목 입력 — 맞으면 값, 틀리면 오류 문구 */
-function readInspectionInput(body: Record<string, unknown>, school: SchoolCatalogEntry): { name: string; locationType: string | null; place: string | null; cycleDays: number } | string {
-  const name = typeof body.name === "string" ? body.name.trim() : "";
-  const place = typeof body.place === "string" ? body.place.trim() : "";
-  const cycleDays = Number(body.cycleDays);
-  const locationType = typeof body.locationType === "string" && body.locationType.trim() ? body.locationType.trim() : null;
-  if (locationType !== null && !schoolLocationTypes(school).has(locationType)) return "학교 장소 목록에 있는 장소를 골라주세요.";
-  const problem = inspectionInputError({ name, place, cycleDays });
-  if (problem) return problem;
-  return { name, locationType, place: place || null, cycleDays };
-}
-
-app.get("/api/staff/inspections", (req, res) => {
-  const school = findSchool(req.query.schoolId);
-  if (!school) return safeError(res, 400, "지원 중인 학교를 선택해주세요.");
-  if (!requireReportManager(req, res, school.id)) return;
-  return res.json({ ok: true, today: kstToday(), data: loadInspections().filter((item) => item.schoolId === school.id).map(withInspectionState) });
-});
-
-app.post("/api/staff/inspections", async (req, res) => {
-  const school = findSchool(req.query.schoolId);
-  if (!school) return safeError(res, 400, "지원 중인 학교를 선택해주세요.");
-  const session = requireReportManager(req, res, school.id);
-  if (!session) return;
-  const input = readInspectionInput(req.body || {}, school);
-  if (typeof input === "string") return safeError(res, 400, input);
-  const item: InspectionItem = { id: `INS-${Date.now().toString(36).toUpperCase()}-${crypto.randomBytes(3).toString("hex").toUpperCase()}`, schoolId: school.id, ...input, createdAt: new Date().toISOString(), createdBy: session.name, logs: [] };
-  let full = false;
-  try {
-    await withDocLock("settings", async () => {
-      const list = loadInspections();
-      if (list.filter((entry) => entry.schoolId === school.id).length >= INSPECTION_LIMITS.perSchool) { full = true; return; }
-      await saveNotificationSettings({ ...loadNotificationSettings(), inspections: [...list, item] });
-    });
-  } catch (err) {
-    return safeError(res, 500, STORE_SCHEMA_HINT, err);
-  }
-  if (full) return safeError(res, 400, `점검 항목은 학교마다 ${INSPECTION_LIMITS.perSchool}개까지 만들 수 있습니다.`);
-  audit(session, "inspection.create", item.id, `${school.schoolName} · ${item.name}`);
-  return res.status(201).json({ ok: true, data: withInspectionState(item) });
-});
-
-app.patch("/api/staff/inspections/:id", async (req, res) => {
-  const school = findSchool(req.query.schoolId);
-  if (!school) return safeError(res, 400, "지원 중인 학교를 선택해주세요.");
-  const session = requireReportManager(req, res, school.id);
-  if (!session) return;
-  const input = readInspectionInput(req.body || {}, school);
-  if (typeof input === "string") return safeError(res, 400, input);
-  let updated: InspectionItem | null = null;
-  try {
-    await withDocLock("settings", async () => {
-      const list = loadInspections();
-      const index = list.findIndex((entry) => entry.id === req.params.id && entry.schoolId === school.id);
-      if (index < 0) return;
-      updated = { ...list[index], ...input };
-      list[index] = updated;
-      await saveNotificationSettings({ ...loadNotificationSettings(), inspections: list });
-    });
-  } catch (err) {
-    return safeError(res, 500, STORE_SCHEMA_HINT, err);
-  }
-  const saved = updated as InspectionItem | null;
-  if (!saved) return safeError(res, 404, "점검 항목을 찾을 수 없습니다.");
-  audit(session, "inspection.update", saved.id, `${school.schoolName} · ${saved.name}`);
-  return res.json({ ok: true, data: withInspectionState(saved) });
-});
-
-app.delete("/api/staff/inspections/:id", async (req, res) => {
-  const school = findSchool(req.query.schoolId);
-  if (!school) return safeError(res, 400, "지원 중인 학교를 선택해주세요.");
-  const session = requireReportManager(req, res, school.id);
-  if (!session) return;
-  let removed: InspectionItem | null = null;
-  try {
-    await withDocLock("settings", async () => {
-      const list = loadInspections();
-      removed = list.find((entry) => entry.id === req.params.id && entry.schoolId === school.id) ?? null;
-      if (!removed) return;
-      await saveNotificationSettings({ ...loadNotificationSettings(), inspections: list.filter((entry) => entry !== removed) });
-    });
-  } catch (err) {
-    return safeError(res, 500, STORE_SCHEMA_HINT, err);
-  }
-  const gone = removed as InspectionItem | null;
-  if (!gone) return safeError(res, 404, "점검 항목을 찾을 수 없습니다.");
-  audit(session, "inspection.delete", gone.id, `${school.schoolName} · ${gone.name}`);
-  return res.json({ ok: true });
-});
-
-/**
- * 점검 결과 남기기. 문제가 있으면 그 자리에서 신고로 등록할 수 있다(report: { category, title, private }).
- * 등록한 신고는 학생 신고와 같은 목록에 "확인 중" 으로 들어가고, 처리 이력에 어느 점검에서 왔는지 남는다.
- */
-app.post("/api/staff/inspections/:id/check", async (req, res) => {
-  const school = findSchool(req.query.schoolId);
-  if (!school) return safeError(res, 400, "지원 중인 학교를 선택해주세요.");
-  const session = requireReportManager(req, res, school.id);
-  if (!session) return;
-  const body = req.body || {};
-  const result = body.result === "ok" || body.result === "issue" ? body.result : null;
-  if (!result) return safeError(res, 400, "점검 결과를 골라주세요.");
-  const note = typeof body.note === "string" ? body.note.trim() : "";
-  if (note.length > INSPECTION_LIMITS.note) return safeError(res, 400, `메모는 ${INSPECTION_LIMITS.note}자까지 적을 수 있습니다.`);
-  const reportInput = result === "issue" && body.report && typeof body.report === "object" ? body.report as Record<string, unknown> : null;
-  const category = typeof reportInput?.category === "string" ? reportInput.category : "";
-  const title = typeof reportInput?.title === "string" ? reportInput.title.trim() : "";
-  if (reportInput) {
-    if (!(ISSUE_CATEGORIES as readonly string[]).includes(category)) return safeError(res, 400, "문제 종류를 골라주세요.");
-    if (title.length < 2 || title.length > FIELD_LIMITS.title.max) return safeError(res, 400, `신고 제목을 2~${FIELD_LIMITS.title.max}자로 적어주세요.`);
-    if (note.length < 5) return safeError(res, 400, "신고로 등록하려면 무엇이 문제인지 5자 이상 적어주세요.");
-  }
-  const item = loadInspections().find((entry) => entry.id === req.params.id && entry.schoolId === school.id);
-  if (!item) return safeError(res, 404, "점검 항목을 찾을 수 없습니다.");
-
-  const now = new Date();
-  let reportId: string | null = null;
-  if (reportInput) {
-    const actor = historyActor(session);
-    const report: StoredReport = {
-      id: "",
-      schoolId: school.id,
-      schoolName: school.schoolName,
-      locationId: null,
-      locationType: item.locationType ?? "기타",
-      title: maskProfanity(title).text,
-      location: item.locationType ?? "기타",
-      locationDetail: item.place ?? item.name,
-      category,
-      description: maskProfanity(note).text,
-      photos: [],
-      status: "reviewing",
-      reviewedAt: now.toISOString(),
-      moderationStatus: "approved",
-      moderationReason: null,
-      riskAnalysis: null,
-      riskAnalysisError: null,
-      ownerTokenHash: null,
-      reporterHash: null,
-      source: "inspection",
-      ...(reportInput.private === true ? { visibility: "private" as const } : {}),
-      deletedAt: null,
-      createdAt: now.toISOString(),
-      updatedAt: now.toISOString(),
-      history: [{ at: now.toISOString(), ...actor, action: "inspection", to: `정기 점검 "${item.name}"에서 등록` }],
-    };
-    try {
-      await withReportsLock(async () => {
-        const latest = loadAllReports();
-        report.id = nextReportId(latest, now);
-        latest.unshift(report);
-        await saveReports(latest);
-      });
-    } catch (err) {
-      return safeError(res, 500, "신고를 등록하지 못했습니다.", err);
-    }
-    reportId = report.id;
-    summaryCache = null;
-  }
-
-  let saved: InspectionItem | null = null;
-  try {
-    await withDocLock("settings", async () => {
-      const list = loadInspections();
-      const index = list.findIndex((entry) => entry.id === item.id);
-      if (index < 0) return;
-      saved = { ...list[index], logs: appendInspectionLog(list[index].logs ?? [], { at: now.toISOString(), by: session.name, result, note: note || null, reportId }) };
-      list[index] = saved;
-      await saveNotificationSettings({ ...loadNotificationSettings(), inspections: list });
-    });
-  } catch (err) {
-    return safeError(res, 500, reportId ? `${reportId} 신고는 등록했지만 점검 기록을 저장하지 못했습니다.` : STORE_SCHEMA_HINT, err);
-  }
-  const done = saved as InspectionItem | null;
-  if (!done) return safeError(res, 404, "점검 항목을 찾을 수 없습니다.");
-  return res.json({ ok: true, data: withInspectionState(done), reportId });
-});
+registerSchoolOpsRoutes(routeContext);
+registerWeatherRoutes(routeContext);
+registerFacilityRoutes(routeContext);
 
 app.get("/api/reports/location-statistics", (req, res) => {
   const school = findSchool(req.query.schoolId);

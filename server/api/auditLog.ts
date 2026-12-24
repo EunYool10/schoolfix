@@ -14,7 +14,8 @@ export type AuditAction =
   | "backup.create" | "backup.auto" | "backup.download" | "backup.restore"
   | "school.register" | "school.stop" | "device.unblock" | "settings.notifications" | "settings.templates"
   | "notice.create" | "notice.delete"
-  | "report.private" | "inspection.create" | "inspection.update" | "inspection.delete";
+  | "report.private" | "inspection.create" | "inspection.update" | "inspection.delete"
+  | "map.update" | "map.plan" | "workorder.create" | "workorder.update" | "workorder.delete";
 
 export const AUDIT_LABEL: Record<AuditAction, string> = {
   login: "로그인",
@@ -51,6 +52,11 @@ export const AUDIT_LABEL: Record<AuditAction, string> = {
   "inspection.create": "정기 점검 항목 만듦",
   "inspection.update": "정기 점검 항목 바꿈",
   "inspection.delete": "정기 점검 항목 지움",
+  "map.update": "학교 지도 고침",
+  "map.plan": "층 도면 바꿈",
+  "workorder.create": "수리 작업 만듦",
+  "workorder.update": "수리 작업 바꿈",
+  "workorder.delete": "수리 작업 지움",
 };
 
 export type AuditCategory = "login" | "account" | "report" | "backup" | "etc";

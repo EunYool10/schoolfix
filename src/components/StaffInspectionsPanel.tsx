@@ -11,6 +11,8 @@ interface Props {
   schoolId: string;
   /** 오늘 점검할 곳 수 — 메뉴 숫자 */
   onDueCount?: (count: number) => void;
+  /** 받은 점검 목록 — 시설 분석·관리 지표가 같이 쓴다 */
+  onItems?: (items: InspectionItem[]) => void;
   /** 점검에서 신고를 등록했을 때 — 신고 관리에서 그 신고를 연다 */
   onReportCreated?: (reportId: string) => void;
 }
@@ -27,7 +29,7 @@ function dueText(item: Item) {
  * 정기 점검 목록 — 소화기·비상구 표시등처럼 주기적으로 볼 곳을 만들고, 점검할 때마다 결과를 남긴다.
  * 문제가 있으면 그 자리에서 신고로 등록한다(신고 관리 목록에 "점검" 표시로 들어간다).
  */
-export function StaffInspectionsPanel({ schoolId, onDueCount, onReportCreated }: Props) {
+export function StaffInspectionsPanel({ schoolId, onDueCount, onItems, onReportCreated }: Props) {
   const [items, setItems] = useState<Item[]>([]);
   const [locationTypes, setLocationTypes] = useState<string[]>([]);
   const [loading, setLoading] = useState(true);
@@ -43,7 +45,8 @@ export function StaffInspectionsPanel({ schoolId, onDueCount, onReportCreated }:
     const sorted = [...list].sort((a, b) => a.daysLeft - b.daysLeft || a.name.localeCompare(b.name, "ko"));
     setItems(sorted);
     onDueCount?.(sorted.filter((item) => item.state === "due").length);
-  }, [onDueCount]);
+    onItems?.(sorted);
+  }, [onDueCount, onItems]);
 
   const load = useCallback(async () => {
     try {

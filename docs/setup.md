@@ -74,6 +74,7 @@ npm run test:writing  # 신고서 작성 예시 검증
 npm run test:ops      # 처리 기한·월별 통계·긴급 알림·반복 신고·확인 코드·학생 알림·계정과 세션·저장 충돌·백업 검증
 npm run test:examples # 빠른 작성 예시 데이터·빈칸·학교별 예시 검증
 npm run test:features # 사진으로 신고(AI 답 검사)·진짜 고쳐졌나요·소음 재기·공감 알림·내가 바꾼 학교 검증
+npm run test:facility # 학교 지도·수리 작업·시설 분석·관리 지표·현황·수리 작업 요청서 검증
 npm run test:e2e      # 빌드한 서버를 띄워 API 를 처음부터 끝까지 확인 (먼저 npm run build)
 npm run test:e2e:supabase  # 같은 확인을 Supabase 흉내 서버로 — 서버 두 대가 동시에 쓰는 상황 포함
 ```
@@ -83,7 +84,13 @@ PR 을 올리면 GitHub Actions(`.github/workflows/ci.yml`)가 위 검사를 모
 ## 프로젝트 구조
 
 ```
-server.ts                        Express 서버 (라우트 전체, 날씨·현황판 포함)
+server.ts                        Express 서버 (신고·계정·백업 등 라우트, 저장소)
+server/types.ts                  서버가 저장하는 자료의 형식
+server/routes/
+  context.ts                     라우트 파일들이 함께 쓰는 저장소·권한 함수 묶음
+  facility.ts                    학교 지도·도면, 수리 작업, 모든 학교 관리 지표
+  schoolOps.ts                   알려진 문제 안내, 정기 점검
+  weather.ts                     현황판 날씨
 server/api/
   serverSecurity.ts              Rate Limit, 비밀번호 검증, 토큰·확인 코드, 입력 검증, 보안 헤더
   staffAuth.ts                   운영진·교사 개인 계정 규칙과 로그인 세션(해시 저장)
@@ -114,7 +121,8 @@ src/
   hooks/                         필터 상태, 위치 통계 조회
   security/profanityFilter.ts    욕설 필터 (금지어 중앙 관리)
   utils/                         화면·서버가 함께 쓰는 계산 (처리 기한, 월별 통계, 현황판, 정기 점검,
-                                 알려진 문제, 다시 고장, 아침 요약, 작업 요청서, 날씨, 소음, 사진 가리기 등)
+                                 알려진 문제, 다시 고장, 아침 요약, 작업 요청서, 날씨, 소음, 사진 가리기,
+                                 현황, 학교 지도, 수리 작업, 시설 분석, 관리 지표 등)
 public/sw.js                     서비스 워커 — 알림 표시 전용 (페이지 캐시 안 함)
 data/                            JSON 저장소·사진·백업 (Supabase 미사용 시, git 제외)
 tests/ · e2e/                    단위 테스트 · 종단 간 테스트와 Supabase 흉내 서버

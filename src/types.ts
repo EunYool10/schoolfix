@@ -278,7 +278,7 @@ export interface ReportHistoryEntry {
   actor: "staff" | "teacher" | "reporter" | "system";
   /** 개인 계정 이름 또는 공용 계정 표시. 예전 이력에는 없다. */
   actorName?: string | null;
-  action: "status" | "assignee" | "reply" | "moderation" | "feedback" | "spam" | "delete" | "restore" | "followup" | "verify" | "merge" | "plan" | "photo" | "visibility" | "inspection";
+  action: "status" | "assignee" | "reply" | "moderation" | "feedback" | "spam" | "delete" | "restore" | "followup" | "verify" | "merge" | "plan" | "photo" | "visibility" | "inspection" | "map" | "workorder";
   from?: string | null;
   to?: string | null;
 }
@@ -377,6 +377,8 @@ export interface StaffReport extends Omit<SchoolReport, "followups"> {
   recurrence?: { id: string; title: string; completedAt: string; days: number } | null;
   /** 운영진·교사끼리만 보는 내부 메모 */
   staffNotes?: StaffNote[];
+  /** 학교 지도에서 직접 고른 위치 점 (없으면 장소 이름으로 자동 연결) */
+  mapSpotId?: string | null;
 }
 
 export interface StaffNote {

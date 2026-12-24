@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import type { FormEvent } from "react";
+import type { FormEvent, ReactNode } from "react";
 import { Ban, Check, ChevronDown, ChevronUp, Clock, Combine, EyeOff, HandHeart, History, ImagePlus, Loader2, MessageSquarePlus, NotebookPen, Printer, Repeat, Save, ShieldAlert, Trash2, UserCheck, Volume2, X } from "lucide-react";
 import { RISK_LEVEL_MAP, STATUS_MAP, type ReportHistoryEntry, type StaffReport } from "../types";
 import { computeSla, slaLabel, type SlaState } from "../utils/sla";
@@ -30,7 +30,7 @@ function statusLabel(value?: string | null) {
   return STATUS_MAP[value as keyof typeof STATUS_MAP]?.label ?? value;
 }
 
-function describeHistory(entry: ReportHistoryEntry): string {
+export function describeHistory(entry: Pick<ReportHistoryEntry, "action" | "from" | "to">): string {
   switch (entry.action) {
     case "status": return `상태 ${statusLabel(entry.from)} → ${statusLabel(entry.to)}`;
     case "assignee": return `담당자 ${entry.from || "미지정"} → ${entry.to || "미지정"}`;
@@ -47,6 +47,8 @@ function describeHistory(entry: ReportHistoryEntry): string {
     case "photo": return entry.to ?? "고친 뒤 사진";
     case "visibility": return `공개 범위 ${entry.from ?? "공개"} → ${entry.to ?? "학교만 보기"}`;
     case "inspection": return entry.to ?? "정기 점검에서 등록";
+    case "map": return entry.to ?? "학교 지도 위치 지정";
+    case "workorder": return entry.to ?? "수리 작업";
     default: return entry.action;
   }
 }
@@ -205,6 +207,8 @@ interface DrawerProps {
     onAdd: (text: string) => Promise<boolean>;
     onDelete: (noteId: string) => void;
   };
+  /** 시설 관리 칸 — 학교 지도 위치 · 수리 작업 · 비슷한 신고 */
+  facility?: ReactNode;
 }
 
 /** 운영진·교사끼리만 보는 메모. 학생 화면·작업 요청서에는 나가지 않는다. */
@@ -498,6 +502,7 @@ export function StaffReportDrawer(props: DrawerProps) {
                 {report.verification && report.verification.fixed + report.verification.notFixed > 0 && <p className="mt-1 text-slate-600">공감했던 학생 확인 — 고쳐졌어요 {report.verification.fixed} · 아직 그대로 {report.verification.notFixed}</p>}
               </div>
             )}
+            {props.facility}
           </div>
 
           <form ref={formRef} key={formKey} onSubmit={props.onSave} className="space-y-4 border-t border-slate-200 bg-slate-50 px-5 py-5 sm:px-6">

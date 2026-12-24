@@ -145,7 +145,7 @@ const report = (extra = {}) => ({
 // --- 시나리오 ---------------------------------------------------------------------
 
 /**
- * 운영진 화면 주소의 권한표 — server.ts 의 /api/staff/* 주소는 모두 아래 셋 중 하나에 있어야 한다.
+ * 운영진 화면 주소의 권한표 — server.ts 와 server/routes/*.ts 의 /api/staff/* 주소는 모두 아래 셋 중 하나에 있어야 한다.
  * 새 주소를 만들고 여기에 적지 않으면 테스트가 실패한다(교사에게 열려도 되는지 한 번 정하고 넘어가게).
  */
 const STAFF_ONLY_ROUTES = {
@@ -181,6 +181,11 @@ const STAFF_ONLY_ROUTES = {
   "DELETE /api/staff/schools/:id": {},
   "POST /api/staff/reports/:id/merge": { id: "report", body: { targetId: "REP-20260101-0001" } },
   "PUT /api/staff/reply-templates": { body: { templates: [] } },
+  "PUT /api/staff/facility-map": { body: { buildings: [], baseUpdatedAt: null } },
+  "POST /api/staff/facility-map/floors/:floorId/plan": { body: { photo: { dataUrl: PNG, name: "plan.png" } } },
+  "DELETE /api/staff/facility-map/floors/:floorId/plan": {},
+  "DELETE /api/staff/work-orders/:id": {},
+  "GET /api/staff/safety-scores": {},
 };
 /** 교사도 쓰지만 소속 학교 것만 되는 주소 */
 const OWN_SCHOOL_ROUTES = [
@@ -201,6 +206,12 @@ const OWN_SCHOOL_ROUTES = [
   "PATCH /api/staff/inspections/:id",
   "DELETE /api/staff/inspections/:id",
   "POST /api/staff/inspections/:id/check",
+  "GET /api/staff/facility",
+  "POST /api/staff/reports/:id/map-spot",
+  "POST /api/staff/work-orders",
+  "PATCH /api/staff/work-orders/:id",
+  "POST /api/staff/work-orders/:id/photos",
+  "DELETE /api/staff/work-orders/:id/photos/:month/:file",
 ];
 /** 로그인한 본인 것만 다루거나, 로그인 자체를 위한 주소 */
 const OWN_SESSION_ROUTES = [
@@ -219,7 +230,10 @@ const OWN_SESSION_ROUTES = [
 /** 교사(개인 계정·학교 공용 비밀번호)와 로그인하지 않은 사람이 운영진 기능을 쓸 수 없는지 주소마다 확인한다. */
 async function staffAccessScenarios(call, ctx) {
   section("권한: 교사는 운영진 기능을 쓸 수 없음");
-  const source = fs.readFileSync(path.join(ROOT, "server.ts"), "utf8");
+  const routeDir = path.join(ROOT, "server", "routes");
+  const source = [path.join(ROOT, "server.ts"), ...fs.readdirSync(routeDir).filter((name) => name.endsWith(".ts")).map((name) => path.join(routeDir, name))]
+    .map((file) => fs.readFileSync(file, "utf8"))
+    .join("\n");
   const inServer = [...source.matchAll(/app\.(get|post|put|patch|delete)\(\s*["'`](\/api\/staff\/[^"'`]+)["'`]/g)].map((m) => `${m[1].toUpperCase()} ${m[2]}`);
   const listed = [...Object.keys(STAFF_ONLY_ROUTES), ...OWN_SCHOOL_ROUTES, ...OWN_SESSION_ROUTES];
   const unlisted = inServer.filter((route) => !listed.includes(route));
@@ -572,11 +586,13 @@ async function mainScenarios(server, storage) {
   check("항목 고치기", (await call("PATCH", `/api/staff/inspections/${inspId}?schoolId=${SCHOOL}`, { ...inspBody, name: "본관 1층 소화기 (2대)", cycleDays: 90 }, ctx.kim)).json.data?.name === "본관 1층 소화기 (2대)");
   check("항목 지우기", (await call("DELETE", `/api/staff/inspections/${inspId}?schoolId=${SCHOOL}`, undefined, ctx.kim)).status === 200 && (await call("GET", `/api/staff/inspections?schoolId=${SCHOOL}`, undefined, ctx.kim)).json.data.length === 0);
 
+  await facilityScenarios(server, ctx, storage);
+
   section("운영 기록");
   await sleep(300);
   const audit = await call("GET", "/api/staff/audit?limit=500", undefined, ctx.boss);
   const actions = new Set((audit.json.data ?? []).map((entry) => entry.action));
-  for (const action of ["login", "account.create", "owner.designate", "report.approve", "report.delete", "report.restore", "report.purge", "report.spam", "report.merge", "report.bulk", "settings.templates", "notice.create", "notice.delete", "report.private", "inspection.create", "inspection.delete"]) {
+  for (const action of ["login", "account.create", "owner.designate", "report.approve", "report.delete", "report.restore", "report.purge", "report.spam", "report.merge", "report.bulk", "settings.templates", "notice.create", "notice.delete", "report.private", "inspection.create", "inspection.delete", "map.update", "map.plan", "workorder.create", "workorder.update", "workorder.delete"]) {
     check(`운영 기록: ${action}`, actions.has(action));
   }
   const deleteEntry = (audit.json.data ?? []).find((entry) => entry.action === "report.delete" && entry.target === ctx.r1);
@@ -594,6 +610,11 @@ async function mainScenarios(server, storage) {
   check("백업 내려받기", file.status === 200 && file.json.meta?.app === "schoolfix" && file.json.reports.some((r) => r.id === ctx.r3));
   check("백업에 비밀번호 해시 없음", !JSON.stringify(file.json).includes("$2b$") && !JSON.stringify(file.json).includes("$2a$"));
   check("이상한 백업 이름 거부", (await call("GET", "/api/staff/backups/file?name=../../etc/passwd", undefined, ctx.adm2)).status === 400);
+  check("백업에 학교 지도와 수리 작업이 들어감", file.json.settings?.facilityMaps?.some((map) => map.schoolId === SCHOOL && map.buildings.length === 1) && file.json.settings?.workOrders?.some((order) => order.id === ctx.woId));
+  const facilityBefore = (await call("GET", `/api/staff/facility?schoolId=${SCHOOL}`, undefined, ctx.ops)).json;
+  const renamed = await call("PUT", `/api/staff/facility-map?schoolId=${SCHOOL}`, { buildings: facilityBefore.map.buildings.map((building) => ({ ...building, name: "백업 뒤에 바꾼 이름" })), baseUpdatedAt: facilityBefore.map.updatedAt }, ctx.ops);
+  const retitled = await call("PATCH", `/api/staff/work-orders/${ctx.woId}?schoolId=${SCHOOL}`, { title: "백업 뒤에 바꾼 작업 이름" }, ctx.ops);
+  check("백업 뒤에 지도·수리 작업 고침", renamed.status === 200 && retitled.status === 200);
   const del3 = await call("DELETE", `/api/staff/reports/${ctx.r3}?schoolId=${SCHOOL}`, { reason: "되돌리기 확인용" }, ctx.ops);
   check("백업 뒤에 신고 하나 삭제", del3.status === 200);
   check("관리자는 되돌리기 불가 (총괄만)", (await call("POST", "/api/staff/restore", { name: manual.json.data.name }, ctx.adm2)).status === 403);
@@ -601,6 +622,8 @@ async function mainScenarios(server, storage) {
   const restored = await call("POST", "/api/staff/restore", { name: manual.json.data.name }, ctx.boss);
   check("총괄이 백업으로 되돌림", restored.status === 200 && /^before-restore\//.test(restored.json.safetyBackup ?? ""), JSON.stringify(restored.json));
   check("되돌리면 삭제했던 신고가 돌아옴", (await call("GET", `/api/reports?schoolId=${SCHOOL}`)).json.data.some((r) => r.id === ctx.r3));
+  const facilityAfter = (await call("GET", `/api/staff/facility?schoolId=${SCHOOL}`, undefined, ctx.ops)).json;
+  check("되돌리면 학교 지도와 수리 작업도 백업 때로 돌아옴 (도면 그대로)", facilityAfter.map.buildings[0]?.name === "본관" && facilityAfter.map.buildings[0].floors[0].plan?.url === ctx.planUrl && facilityAfter.workOrders.find((order) => order.id === ctx.woId)?.title === "2-3 교실 창문 손잡이 교체", JSON.stringify(facilityAfter).slice(0, 300));
   const lists = (await call("GET", "/api/staff/backups", undefined, ctx.adm2)).json.data;
   check("되돌리기 직전 상태가 따로 남음", lists?.beforeRestore?.some((item) => item.name === restored.json.safetyBackup));
   check("되돌린 뒤에도 계정은 그대로", (await call("GET", "/api/staff/session", undefined, ctx.ops)).json.authenticated === true);
@@ -618,6 +641,85 @@ async function mainScenarios(server, storage) {
   ctx.photoIds = [ctx.photo2, fPhoto].map((url) => url.replace("/api/photos/", ""));
   check("재시작 전 사진 파일이 저장소에 있음", (await storage.photoExists(ctx.photoIds[0])) && (await storage.photoExists(ctx.photoIds[1])));
   return ctx;
+}
+
+/** 학교 지도 · 신고 위치 · 수리 작업 · 관리 지표 — 권한, 저장, 동시 수정, 사진 열람 범위 */
+async function facilityScenarios(server, ctx, storage) {
+  const { call } = server;
+  const q = `?schoolId=${SCHOOL}`;
+  const denied = (res) => res.status === 401 || res.status === 403;
+  const photoStatus = async (url, cookie) => (await fetch(server.base + url, cookie ? { headers: { Cookie: cookie } } : undefined)).status;
+
+  section("학교 지도");
+  const empty = await call("GET", `/api/staff/facility${q}`, undefined, ctx.kim);
+  check("지도를 등록하기 전엔 빈 지도 (건물을 지어내지 않음)", empty.status === 200 && empty.json.map.buildings.length === 0 && empty.json.map.updatedAt === null, JSON.stringify(empty.json).slice(0, 200));
+  check("교사는 지도 보기만, 운영진은 고치기", empty.json.canEditMap === false && (await call("GET", `/api/staff/facility${q}`, undefined, ctx.ops)).json.canEditMap === true);
+  check("학교 장소 목록을 같이 줌", empty.json.locations?.types?.includes("교실") && empty.json.locations?.places?.some((place) => place.id === "general-classroom" && place.count === 23));
+  const room = { id: "s-room-23", name: "2-3 교실", x: 0.25, y: 0.4, locationType: "교실", locationId: "general-classroom", keywords: ["2학년 3반", "2-3"] };
+  const withSpots = (spots, name = "본관") => [{ id: "b-main", name, floors: [{ id: "f-main-2", label: "2층", spots }] }];
+  check("학교 목록에 없는 장소 유형은 거부", (await call("PUT", `/api/staff/facility-map${q}`, { buildings: withSpots([{ ...room, locationType: "우주정거장" }]), baseUpdatedAt: null }, ctx.ops)).status === 400);
+  check("지도 밖 좌표는 거부", (await call("PUT", `/api/staff/facility-map${q}`, { buildings: withSpots([{ ...room, x: 1.5 }]), baseUpdatedAt: null }, ctx.ops)).status === 400);
+  check("교사는 지도 구조를 못 고침", denied(await call("PUT", `/api/staff/facility-map${q}`, { buildings: withSpots([room]), baseUpdatedAt: null }, ctx.kim)));
+  const saved = await call("PUT", `/api/staff/facility-map${q}`, { buildings: withSpots([room]), baseUpdatedAt: null }, ctx.ops);
+  check("지도 저장 (건물 · 층 · 위치)", saved.status === 200 && saved.json.map.buildings[0].floors[0].spots[0].id === "s-room-23" && saved.json.map.updatedBy === "ops 님", JSON.stringify(saved.json).slice(0, 300));
+  check("그사이 다른 사람이 고친 지도는 덮어쓰지 않음 (409)", (await call("PUT", `/api/staff/facility-map${q}`, { buildings: withSpots([]), baseUpdatedAt: null }, ctx.adm2)).status === 409);
+  check("없는 층에는 도면을 못 올림", (await call("POST", `/api/staff/facility-map/floors/f-none/plan${q}`, { photo: { dataUrl: PNG, name: "plan.png" } }, ctx.ops)).status === 404);
+  const plan = await call("POST", `/api/staff/facility-map/floors/f-main-2/plan${q}`, { photo: { dataUrl: PNG, name: "floor2.png" } }, ctx.ops);
+  ctx.planUrl = plan.json.map?.buildings?.[0]?.floors?.[0]?.plan?.url;
+  check("층 도면 올리기", plan.status === 201 && /^\/api\/photos\//.test(ctx.planUrl ?? ""), JSON.stringify(plan.json).slice(0, 200));
+  const planRes = await fetch(server.base + ctx.planUrl, { headers: { Cookie: ctx.kim } });
+  check("도면은 그 학교 교사가 열 수 있고 브라우저에 남지 않음", planRes.status === 200 && (planRes.headers.get("cache-control") ?? "").includes("no-store"));
+  check("도면은 학생·다른 학교 교사에게 안 보임", (await photoStatus(ctx.planUrl)) === 404 && (await photoStatus(ctx.planUrl, ctx.lee)) === 404);
+  const toilet = { id: "s-toilet-2", name: "2층 화장실", x: 0.8, y: 0.4, locationType: null, locationId: null, keywords: [] };
+  const resaved = await call("PUT", `/api/staff/facility-map${q}`, { buildings: withSpots([room, toilet]), baseUpdatedAt: plan.json.map.updatedAt }, ctx.ops);
+  check("위치를 더해 다시 저장해도 도면은 그대로", resaved.status === 200 && resaved.json.map.buildings[0].floors[0].plan?.url === ctx.planUrl && resaved.json.map.buildings[0].floors[0].spots.length === 2, JSON.stringify(resaved.json).slice(0, 300));
+
+  section("신고 위치 · 수리 작업");
+  const fresh = await call("POST", "/api/reports", report({ description: "2학년 3반 교실 뒤쪽 창문 손잡이가 빠져서 창문이 안 닫혀요." }));
+  const rid = fresh.json.data.id;
+  check("지도에 없는 위치는 거부", (await call("POST", `/api/staff/reports/${rid}/map-spot${q}`, { spotId: "s-nowhere" }, ctx.kim)).status === 400);
+  check("신고를 지도 위치에 잇기 (교사)", (await call("POST", `/api/staff/reports/${rid}/map-spot${q}`, { spotId: "s-room-23" }, ctx.kim)).json.data?.mapSpotId === "s-room-23");
+  const staffRow = async () => (await call("GET", `/api/staff/reports${q}`, undefined, ctx.ops)).json.data.find((item) => item.id === rid);
+  const linked = await staffRow();
+  check("운영진 목록에 지도 위치와 처리 이력이 남음", linked?.mapSpotId === "s-room-23" && linked.history.some((h) => h.action === "map" && h.to.includes("2-3 교실") && h.actorName === "kim.t 님"), JSON.stringify(linked?.history));
+  check("학생 화면에는 지도 위치가 나가지 않음", !("mapSpotId" in ((await call("GET", `/api/reports/${rid}${q}`)).json.data ?? {})));
+
+  const woBody = { title: "2-3 교실 창문 손잡이 교체", description: "창문 손잡이 2개 교체", category: "시설 고장", place: "본관 2층 2-3 교실", mapSpotId: "s-room-23", reportIds: [rid], assignee: "시설팀 박 주무관", estimatedCost: "120,000원", scheduledDate: "2026-12-30" };
+  check("다른 학교·없는 신고는 이을 수 없음", (await call("POST", `/api/staff/work-orders${q}`, { ...woBody, reportIds: ["REP-20990101-0001"] }, ctx.kim)).status === 400);
+  check("비용이 숫자가 아니면 거부", (await call("POST", `/api/staff/work-orders${q}`, { ...woBody, estimatedCost: "많이" }, ctx.kim)).status === 400);
+  check("다른 학교 교사는 수리 작업을 못 만듦", denied(await call("POST", `/api/staff/work-orders${q}`, woBody, ctx.lee)));
+  const wo = await call("POST", `/api/staff/work-orders${q}`, woBody, ctx.kim);
+  ctx.woId = wo.json.data?.id;
+  check("수리 작업 만들기 (교사) — 쉼표·원이 붙은 비용도 받음", wo.status === 201 && /^WO-\d{8}-\d{2}$/.test(ctx.woId ?? "") && wo.json.data.estimatedCost === 120000 && wo.json.data.status === "requested" && wo.json.data.createdBy === "kim.t 님", JSON.stringify(wo.json).slice(0, 300));
+  check("이어진 신고의 처리 이력에 수리 작업이 남음", (await staffRow())?.history.some((h) => h.action === "workorder" && h.to.includes(ctx.woId)));
+  const beforePhoto = await call("POST", `/api/staff/work-orders/${ctx.woId}/photos${q}`, { kind: "before", photos: [{ dataUrl: PNG, name: "before.png" }] }, ctx.kim);
+  const beforeUrl = beforePhoto.json.data?.beforePhotos?.[0]?.url;
+  check("수리 전 사진 올리기", beforePhoto.status === 201 && Boolean(beforeUrl), JSON.stringify(beforePhoto.json).slice(0, 200));
+  check("수리 사진은 그 학교 운영진·교사만 열람", (await photoStatus(beforeUrl, ctx.kim)) === 200 && (await photoStatus(beforeUrl, ctx.ops)) === 200 && (await photoStatus(beforeUrl)) === 404 && (await photoStatus(beforeUrl, ctx.lee)) === 404);
+  check("수리 전·후를 고르지 않으면 거부", (await call("POST", `/api/staff/work-orders/${ctx.woId}/photos${q}`, { photos: [{ dataUrl: PNG, name: "x.png" }] }, ctx.kim)).status === 400);
+  check("종류마다 4장까지", (await call("POST", `/api/staff/work-orders/${ctx.woId}/photos${q}`, { kind: "before", photos: [1, 2, 3, 4].map((i) => ({ dataUrl: PNG, name: `${i}.png` })) }, ctx.kim)).status === 400);
+  check("그사이 다른 사람이 고친 수리 작업은 덮어쓰지 않음 (409)", (await call("PATCH", `/api/staff/work-orders/${ctx.woId}${q}`, { assignee: "다른 사람", baseUpdatedAt: "2000-01-01T00:00:00.000Z" }, ctx.ops)).status === 409);
+  const done = await call("PATCH", `/api/staff/work-orders/${ctx.woId}${q}`, { status: "done", actualCost: 150000, completeReports: true, baseUpdatedAt: beforePhoto.json.data.updatedAt }, ctx.ops);
+  check("수리 완료 + 실제 비용 + 이어진 신고 처리 완료", done.status === 200 && done.json.data.status === "done" && done.json.data.actualCost === 150000 && Boolean(done.json.data.completedAt) && done.json.completedReports?.includes(rid), JSON.stringify(done.json).slice(0, 300));
+  check("이어진 신고가 학생 화면에서도 처리 완료", (await call("GET", `/api/reports/${rid}${q}`)).json.data?.status === "completed");
+  check("수리 작업 이력에 상태·비용 변경이 이름과 남음", ["create", "photo", "status", "cost"].every((action) => done.json.data.history.some((h) => h.action === action)) && done.json.data.history.some((h) => h.by === "ops 님"), JSON.stringify(done.json.data.history));
+
+  const extra = await call("POST", `/api/staff/work-orders${q}`, { title: "지울 수리 작업", place: "본관 2층 화장실", mapSpotId: "s-toilet-2" }, ctx.ops);
+  const extraPhoto = await call("POST", `/api/staff/work-orders/${extra.json.data.id}/photos${q}`, { kind: "after", photos: [{ dataUrl: PNG, name: "after.png" }] }, ctx.ops);
+  const extraPhotoId = extraPhoto.json.data.afterPhotos[0].url.replace("/api/photos/", "");
+  check("교사는 수리 작업을 못 지움", denied(await call("DELETE", `/api/staff/work-orders/${extra.json.data.id}${q}`, undefined, ctx.kim)));
+  check("공용 계정은 수리 작업을 못 지움 (개인 계정만)", (await call("DELETE", `/api/staff/work-orders/${extra.json.data.id}${q}`, undefined, ctx.master)).status === 403);
+  check("개인 계정이 수리 작업 지움", (await call("DELETE", `/api/staff/work-orders/${extra.json.data.id}${q}`, undefined, ctx.ops)).status === 200);
+  check("지운 수리 작업의 사진도 저장소에서 지워짐", await waitFor(async () => !(await storage.photoExists(extraPhotoId)), 4000, 200));
+  const list = (await call("GET", `/api/staff/facility${q}`, undefined, ctx.kim)).json.workOrders ?? [];
+  check("수리 작업 목록 (지운 것은 빠짐)", list.length === 1 && list[0].id === ctx.woId);
+
+  section("관리 지표 (모든 학교)");
+  const scores = await call("GET", "/api/staff/safety-scores?periodDays=90", undefined, ctx.ops);
+  const row = scores.json.data?.find((item) => item.schoolId === SCHOOL);
+  check("학교별 관리 지표 다섯 항목", scores.status === 200 && row?.items?.length === 5, JSON.stringify(scores.json).slice(0, 300));
+  check("자료가 모자란 항목은 점수를 정하지 않음", row?.items?.every((item) => item.sample >= item.minSample || item.score === null) && (row.score === null || row.items.filter((item) => item.score !== null).length >= 3), JSON.stringify(row));
+  check("관리 지표에는 신고 내용이 없음", !JSON.stringify(scores.json).includes("창문 손잡이"));
 }
 
 /** 소음 재기 · "진짜 고쳐졌나요?" · 공감 기기 알림 묶기 */
@@ -779,6 +881,10 @@ async function restartScenarios(server, storage, ctx) {
   // 서버는 신고에서 사진을 먼저 빼고 저장한 뒤 파일을 지운다. 파일 삭제가 끝날 때까지 기다린다.
   const filesGone = await waitFor(async () => !(await storage.photoExists(ctx.photoIds[0])) && !(await storage.photoExists(ctx.photoIds[1])), 6000, 200);
   check("사진 파일도 저장소에서 지워짐", filesGone);
+  const facility = (await call("GET", `/api/staff/facility?schoolId=${SCHOOL}`, undefined, ctx.ops)).json;
+  check("재시작 뒤에도 학교 지도와 수리 작업이 남음", facility.map?.buildings?.[0]?.floors?.[0]?.spots?.length === 2 && facility.workOrders?.some((order) => order.id === ctx.woId && order.status === "done" && order.actualCost === 150000), JSON.stringify(facility).slice(0, 300));
+  const planRes = await fetch(server.base + ctx.planUrl, { headers: { Cookie: ctx.ops } });
+  check("삭제 신고 사진 정리는 도면을 건드리지 않음", planRes.status === 200 && (await storage.photoExists(ctx.planUrl.replace("/api/photos/", ""))));
   const audit = await call("GET", "/api/staff/audit?category=account", undefined, reset.cookie);
   check("운영 기록에 비상 복구", audit.json.data.some((entry) => entry.action === "owner.reset" && entry.actor === null));
   const changed = await call("POST", "/api/staff/me/password", { currentPassword: "reset-pass-99", newPassword: "boss-new-pass-1" }, reset.cookie);
